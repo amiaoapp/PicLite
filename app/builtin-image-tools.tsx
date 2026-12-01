@@ -122,7 +122,7 @@ async function runConcurrent<T>(items: T[], worker: (item: T, index: number) => 
 function ToolQueue({ items, remove, clear, language }: { items: ToolItem[]; remove: (id: string) => void; clear: () => void; language: "zh" | "en" }) {
   const t = (zh: string, en: string) => language === "en" ? en : zh;
   return <aside className="tool-queue">
-    <header><div><span>{t("处理队列", "QUEUE")}</span><strong>{items.length ? t(`${items.length} 张图片`, `${items.length} images`) : t("等待导入", "Ready to import")}</strong></div>{items.length > 0 && <button type="button" onClick={clear}>{t("清空", "Clear")}</button>}</header>
+    <header><div><span>{t("处理队列", "QUEUE")}</span><strong>{items.length ? t(`${items.length} 张图片`, `${items.length} ${items.length === 1 ? "image" : "images"}`) : t("等待导入", "Ready to import")}</strong></div>{items.length > 0 && <button type="button" onClick={clear}>{t("清空", "Clear")}</button>}</header>
     <div className="tool-queue-list">{items.length ? items.map((item) => <article key={item.id} className={item.status}>
       {item.previewUrl ? <img src={item.previewUrl} alt="" /> : <span className="tool-file-placeholder">IMG</span>}
       <div><strong title={item.path}>{item.name}</strong><small>{item.width} × {item.height} · {formatBytes(item.originalBytes)}</small><em>{item.status === "working" ? t("处理中…", "Processing…") : item.status === "done" ? `${formatBytes(item.result?.originalBytes)} → ${formatBytes(item.result?.outputBytes)}` : item.result?.error || t("等待处理", "Ready")}</em></div>
@@ -161,7 +161,7 @@ function useToolQueue(bridge: BuiltinToolBridge | undefined, language: "zh" | "e
   const add = useCallback((entries: NativeImageEntry[]) => {
     const next = makeToolItems(entries);
     setItems((current) => [...current, ...next]);
-    setNotice(t(`已加入 ${next.length} 张图片`, `Added ${next.length} images`));
+    setNotice(t(`已加入 ${next.length} 张图片`, `Added ${next.length} ${next.length === 1 ? "image" : "images"}`));
   }, [t]);
   const choose = useCallback(async (folder: boolean) => {
     if (!bridge) { setNotice(t("此插件需要桌面客户端", "This plugin requires the desktop app")); return; }
@@ -220,7 +220,7 @@ export function FormatConverterPlugin({ bridge, language, onCreateMonitor }: Sha
     queue.setBusy(false);
   };
   return <section className="builtin-tool-page converter-page">
-    <header className="tool-hero"><div><h1>{queue.t("格式转换", "Format converter")}</h1><p>{queue.t("批量转换图片格式，原图保留在本机。支持 HEIC / HEIF 导入。", "Batch convert your images locally. Original files stay intact. HEIC / HEIF supported.")}</p></div><div className="converter-output-summary"><ArrowsClockwiseIcon size={20} /><strong>{OUTPUT_FORMAT_OPTIONS.find(option => option.value === format)?.label}</strong><span>{queue.t(`${queue.items.length} 张待转换`, `${queue.items.length} images queued`)}</span></div></header>
+    <header className="tool-hero"><div><h1>{queue.t("格式转换", "Format converter")}</h1><p>{queue.t("批量转换图片格式，原图保留在本机。支持 HEIC / HEIF 导入。", "Batch convert your images locally. Original files stay intact. HEIC / HEIF supported.")}</p></div><div className="converter-output-summary"><ArrowsClockwiseIcon size={20} /><strong>{OUTPUT_FORMAT_OPTIONS.find(option => option.value === format)?.label}</strong><span>{queue.t(`${queue.items.length} 张待转换`, `${queue.items.length} ${queue.items.length === 1 ? "image" : "images"} queued`)}</span></div></header>
     <div className="tool-layout converter-layout">
       <section className="converter-input" aria-label={queue.t("源图片", "Source images")}><header className="converter-section-heading"><ImagesIcon size={22} /><div><h2>{queue.t("源图片", "Source images")}</h2><p>{queue.t("选择图片或导入整个文件夹", "Choose files or import an entire folder")}</p></div></header><div className="tool-import-actions"><button type="button" disabled={queue.busy} onClick={() => void queue.choose(false)}><ImagesIcon size={18} />{queue.t("添加图片", "Add images")}</button><button type="button" disabled={queue.busy} onClick={() => void queue.choose(true)}><FolderOpenIcon size={18} />{queue.t("导入文件夹", "Import folder")}</button></div><ToolQueue items={queue.items} remove={queue.remove} clear={queue.clear} language={language} /></section>
       <div className="tool-console"><header className="converter-section-heading"><SlidersHorizontalIcon size={22} /><div><h2>{queue.t("转换设置", "Conversion settings")}</h2><p>{queue.t("设置格式、质量与保存位置", "Format, quality and destination")}</p></div></header>

@@ -244,11 +244,11 @@ svg { width: 18px; height: 18px; }
 .settings-sidebar nav { display: grid; gap: 2px; }
 .nav-entry { display: contents; }
 .nav-group { margin: 14px 9px 4px; color: var(--muted); font-size: 9px; font-weight: 650; }
-.settings-sidebar nav button { width: 100%; height: 33px; display: flex; align-items: center; gap: 8px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; text-align: left; font-size: 11px; }
+.settings-sidebar nav button { width: 100%; min-height: 33px; display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 0; border-radius: 7px; background: transparent; text-align: left; font-size: 11px; line-height: 1.25; }
 .settings-sidebar nav button:hover { background: rgba(127,127,127,.1); }
 .settings-sidebar nav button.active { color: white; background: var(--accent); box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 22%, transparent); }
 html[data-theme="dark"] .settings-sidebar nav button.active { color: #18211c; }
-.settings-sidebar nav button svg { width: 15px; height: 15px; opacity: .86; }
+.settings-sidebar nav button svg { width: 15px; height: 15px; flex: 0 0 auto; opacity: .86; }
 .settings-version { margin: auto 9px 0; padding-top: 18px; color: var(--muted); font-size: 8px; line-height: 1.55; }
 .settings-content { min-width: 0; overflow: auto; padding: 28px clamp(24px, 5vw, 66px) 56px; }
 .settings-block { max-width: 900px; margin: 0 auto 25px; }
@@ -274,7 +274,7 @@ html[data-theme="dark"] .settings-sidebar nav button.active { color: #18211c; }
 .number-field { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
 .number-field input { min-width: 70px !important; width: 70px; text-align: right; }
 .path-button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-.settings-button, .add-path { min-height: 29px; padding: 0 11px; border: 0; border-radius: 7px; background: rgba(127,127,127,.14); font-size: 11px; }
+.settings-button, .add-path { min-height: 29px; padding: 4px 11px; border: 0; border-radius: 7px; background: rgba(127,127,127,.14); font-size: 11px; white-space: nowrap; flex-shrink: 0; }
 .shortcut-recorder { min-width: 190px; min-height: 31px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--card); font-size: 11px; font-weight: 700; }
 .shortcut-recorder.recording { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .number-field select { min-width: 80px; width: auto; }
@@ -299,15 +299,19 @@ html[data-theme="dark"] .settings-sidebar nav button.active { color: #18211c; }
 .action-slot-controls button { height: 24px; border: 0; border-radius: 6px; background: rgba(127,127,127,.12); }
 .floating-action-library { margin-top: 18px; padding-top: 17px; border-top: 1px solid var(--line); }
 .floating-action-library > span { color: var(--muted); font-size: 10px; font-weight: 650; }
-.floating-action-library > div { display: grid; grid-template-columns: repeat(4, minmax(100px, 1fr)); gap: 7px; margin-top: 9px; }
-.floating-action-library button { position: relative; min-height: 42px; display: flex; align-items: center; gap: 7px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); font-size: 10px; }
-.floating-action-library button svg { width: 15px; height: 15px; }
-.floating-action-library button small { margin-left: auto; color: var(--muted); font-size: 8px; }
+.floating-action-library > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 7px; margin-top: 9px; }
+.floating-action-library button { position: relative; min-height: 42px; display: flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); font-size: 10px; text-align: left; line-height: 1.25; }
+.floating-action-library button svg { width: 15px; height: 15px; flex: 0 0 auto; }
+.floating-action-library button small { margin-left: auto; flex: 0 0 auto; white-space: nowrap; color: var(--muted); font-size: 8px; }
 .floating-preview { width: min(100%, 392px); aspect-ratio: 392 / 300; margin: 28px auto; overflow: hidden; border-radius: var(--floating-radius,24px); box-shadow: 0 12px 32px #12223320; }
 html .floating-preview > .floating-results.floating-results { width: 100%; height: 100%; border-radius: 0; }
 .settings-row kbd { padding: 5px 8px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; background: var(--surface); font-size: 12px; }
-.inline-fields { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.settings-row:has(.inline-fields select) { grid-template-columns: minmax(0, 1fr); gap: 8px; padding-block: 10px; }
+.settings-row:has(.inline-fields select) > .settings-control { justify-content: flex-start; width: 100%; }
+.inline-fields { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; max-width: 100%; }
+.settings-row:has(.inline-fields select) .inline-fields { justify-content: flex-start; }
 .settings-control .inline-fields input { min-width: 0; width: 150px; }
+.settings-control .inline-fields select { min-width: 140px; max-width: 240px; }
 .settings-control .inline-fields.compact input { width: 82px; }
 .settings-control .inline-fields input[type="color"] { width: 42px; padding: 3px; }
 .settings-row .plugin-title-input { min-width: 180px; max-width: 300px; height: 29px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; outline: none; background: rgba(255,255,255,.48); font-size: 11px; font-weight: 600; }
@@ -355,7 +359,7 @@ html .floating-preview > .floating-results.floating-results { width: 100%; heigh
   .settings-row { grid-template-columns: 1fr; gap: 8px; }
   .settings-control { justify-content: flex-start; }
   .floating-action-slots { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
-  .floating-action-library > div { grid-template-columns: repeat(2, minmax(100px, 1fr)); }
+  .floating-action-library > div { grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); }
   .settings-palette-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sponsor-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

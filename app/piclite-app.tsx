@@ -677,7 +677,7 @@ function BatchRenamePage({ bridge, language, onCreateMonitor }: { bridge?: Nativ
     try {
       const result = await bridge.previewBatchRename(request);
       setPreview(result);
-      setStatus(t(`找到 ${result.entries.length} 张图片，${result.matched} 张匹配规则`, `${result.entries.length} images found; ${result.matched} match`));
+      setStatus(t(`找到 ${result.entries.length} 张图片，${result.matched} 张匹配规则`, `${result.entries.length} ${result.entries.length === 1 ? "image" : "images"} found; ${result.matched} matched`));
     } catch (error) { setPreview(null); setStatus(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   };
@@ -2886,9 +2886,10 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
     await Promise.all(workers);
     const validItems = nextItems.filter((item): item is ImageItem => Boolean(item));
     const added = appendUniqueItems(validItems);
+    const skipped = validItems.length - added.length;
     showToast(added.length === validItems.length
-      ? t(`已加入 ${added.length} 张图片`, `Added ${added.length} images`)
-      : t(`已加入 ${added.length} 张，跳过 ${validItems.length - added.length} 张重复图片`, `Added ${added.length}; skipped ${validItems.length - added.length} duplicate images`));
+      ? t(`已加入 ${added.length} 张图片`, `Added ${added.length} ${added.length === 1 ? "image" : "images"}`)
+      : t(`已加入 ${added.length} 张，跳过 ${skipped} 张重复图片`, `Added ${added.length}; skipped ${skipped} ${skipped === 1 ? "duplicate" : "duplicates"}`));
   }, [appendUniqueItems, nativeBridge, showToast, t]);
 
   const addNativeEntries = useCallback((entries: NativeImageEntry[]) => {
@@ -2920,9 +2921,10 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
       };
     });
     const added = appendUniqueItems(nextItems);
+    const skipped = nextItems.length - added.length;
     showToast(added.length === nextItems.length
-      ? t(`已加入 ${added.length} 张图片`, `Added ${added.length} images`)
-      : t(`已加入 ${added.length} 张，跳过 ${nextItems.length - added.length} 张重复图片`, `Added ${added.length}; skipped ${nextItems.length - added.length} duplicate images`));
+      ? t(`已加入 ${added.length} 张图片`, `Added ${added.length} ${added.length === 1 ? "image" : "images"}`)
+      : t(`已加入 ${added.length} 张，跳过 ${skipped} 张重复图片`, `Added ${added.length}; skipped ${skipped} ${skipped === 1 ? "duplicate" : "duplicates"}`));
   }, [appendUniqueItems, showToast, t]);
 
   const addFiles = useCallback((files: File[], onProgress?: (current: number, total: number) => void) => addSources(files.map((file) => ({ file })), onProgress), [addSources]);
@@ -3510,7 +3512,7 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
         anchor.download = `PicLite-${stamp}.zip`;
         anchor.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-        showToast(t(`已打包 ${entries.length} 张图片，ZIP 正在下载`, `Packed ${entries.length} images; ZIP download started`));
+        showToast(t(`已打包 ${entries.length} 张图片，ZIP 正在下载`, `Packed ${entries.length} ${entries.length === 1 ? "image" : "images"}; ZIP download started`));
       } catch (error) {
         showToast(error instanceof Error ? error.message : t("ZIP 打包失败", "ZIP packaging failed"));
       } finally {
@@ -3551,7 +3553,7 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
       const suffix = cleanSuffix(exportSuffix);
       if (effectiveExportMode === "download") {
         prepared.forEach(({ item, blob }, index) => window.setTimeout(() => downloadItem(item, blob), index * 160));
-        showToast(t(`正在下载 ${prepared.length} 张图片`, `Downloading ${prepared.length} images`));
+        showToast(t(`正在下载 ${prepared.length} 张图片`, `Downloading ${prepared.length} ${prepared.length === 1 ? "image" : "images"}`));
         return;
       }
 
@@ -3578,11 +3580,11 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
         } catch (error) {
           if (written > 0) {
             const message = error instanceof Error ? error.message : t("导出失败", "Export failed");
-            throw new Error(t(`已写入 ${written} 张，后续导出失败：${message}`, `${written} images were written before export failed: ${message}`));
+            throw new Error(t(`已写入 ${written} 张，后续导出失败：${message}`, `${written} ${written === 1 ? "image was" : "images were"} written before export failed: ${message}`));
           }
           throw error;
         }
-        showToast(t(`已写入 ${written} 个文件`, `Wrote ${written} files`));
+        showToast(t(`已写入 ${written} 个文件`, `Wrote ${written} ${written === 1 ? "file" : "files"}`));
         return;
       }
 
@@ -3603,7 +3605,7 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
           await writable.close();
         }
       }
-      showToast(t(`已写入 ${prepared.length} 个文件`, `Wrote ${prepared.length} files`));
+      showToast(t(`已写入 ${prepared.length} 个文件`, `Wrote ${prepared.length} ${prepared.length === 1 ? "file" : "files"}`));
     } catch (error) {
       showToast(error instanceof Error ? error.message : t("导出失败", "Export failed"));
     } finally {
@@ -4215,7 +4217,8 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
           ...workspacePlugins.map(plugin=>{
             const destination=(plugin.kind==="builtin"?plugin.id:`plugin:${plugin.id}`) as ViewName;
             const shortZh:Record<string,string>={rename:"批量命名",resize:"尺寸与扩图",convert:"格式转换",watcher:"文件夹监测",gallery:"图库"};
-            const label=!nativeBridge&&plugin.id==="resize"?pluginLabel(plugin):desktopPreferences.language==="zh"?(shortZh[plugin.id]||plugin.nameZh):plugin.nameEn;
+            const shortEn:Record<string,string>={rename:"Rename",resize:"Resize",convert:"Convert",watcher:"Folder watch",gallery:"Library"};
+            const label=desktopPreferences.language==="zh"?(!nativeBridge&&plugin.id==="resize"?pluginLabel(plugin):(shortZh[plugin.id]||plugin.nameZh)):(shortEn[plugin.id]||plugin.nameEn);
             return {id:plugin.id,visible:plugin.enabled&&availableWorkspacePlugins.includes(plugin),label,active:view===destination,live:plugin.id==="watcher"&&watcherActive,select:()=>setView(destination)};
           }),
         ]} />}
@@ -4243,7 +4246,7 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
         <section className="workspace" aria-label={t("图片压缩工作台", "Image compression workspace")}>
           <aside className="queue-panel">
             <div className="panel-heading">
-              <div><span className="eyebrow">{t("任务队列", "QUEUE")}</span><strong>{importProgress ? (importProgress.total ? t(`正在导入 ${importProgress.current} / ${importProgress.total}`, `Importing ${importProgress.current} / ${importProgress.total}`) : t("正在扫描图片…", "Scanning images…")) : items.length ? t(`${items.length} 张图片`, `${items.length} images`) : t("等待导入", "Ready to import")}</strong></div>
+              <div><span className="eyebrow">{t("任务队列", "QUEUE")}</span><strong>{importProgress ? (importProgress.total ? t(`正在导入 ${importProgress.current} / ${importProgress.total}`, `Importing ${importProgress.current} / ${importProgress.total}`) : t("正在扫描图片…", "Scanning images…")) : items.length ? t(`${items.length} 张图片`, `${items.length} ${items.length === 1 ? "image" : "images"}`) : t("等待导入", "Ready to import")}</strong></div>
               {items.length > 0 && <button className="text-button" type="button" onClick={clearAll}>{t("清空", "Clear")}</button>}
             </div>
 
@@ -4274,14 +4277,14 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
                         {item.status === "done" && <><b className={savedPercent(item.originalBytes, item.outputBytes) < 0 ? "larger" : ""}>{sizeChangeLabel(item.originalBytes, item.outputBytes)}</b> {item.keptOriginal ? t("已保留原图", "Original kept") : formatBytes(item.outputBytes)}</>}
                       </span>
                     </span>
-                    <span className="remove-item" role="button" aria-label={`移除 ${item.name}`} onClick={(event) => { event.stopPropagation(); removeItem(item.id); }}>×</span>
+                    <span className="remove-item" role="button" aria-label={t(`移除 ${item.name}`, `Remove ${item.name}`)} onClick={(event) => { event.stopPropagation(); removeItem(item.id); }}>×</span>
                   </button>
                 ))}
               </div>
             </div>
 
             <div className="queue-footer">
-              <button className="paste-button" type="button" title={t("也可通过粘贴快捷键导入", "You can also use your paste shortcut")} onClick={importFromClipboard}><span aria-hidden="true">⌘</span> {t("从剪贴板粘贴", "Paste from clipboard")}</button>
+              <button className="paste-button" type="button" title={t("也可通过粘贴快捷键导入", "You can also use your paste shortcut")} onClick={importFromClipboard}><span aria-hidden="true">⌘</span> {t("从剪贴板粘贴", "Paste clipboard")}</button>
             </div>
           </aside>
 
@@ -4532,8 +4535,8 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
                   <div className="segmented-control" aria-label={t("水印铺设方式", "Watermark layout")}><button className={settings.watermark.layout === "tile" ? "active" : ""} type="button" onClick={() => setSettings((current) => ({ ...current, watermark: { ...current.watermark, layout: "tile" } }))}>{t("全屏重复", "Tile")}</button><button className={settings.watermark.layout === "single" ? "active" : ""} type="button" onClick={() => setSettings((current) => ({ ...current, watermark: { ...current.watermark, layout: "single" } }))}>{t("单点定位", "Position")}</button></div>
                   <label className="mini-range"><span>{t("方向", "Angle")} <b>{settings.watermark.rotation}°</b></span><input type="range" min="-180" max="180" step="1" value={settings.watermark.rotation} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, rotation: Number(event.target.value) } }))} /></label>
                   {settings.watermark.layout === "tile" ? <label className="mini-range"><span>{t("铺设密度（越低越稀疏）", "Tile density (lower is sparser)")} <b>{settings.watermark.density}%</b></span><input type="range" min="0" max="100" step="1" value={settings.watermark.density} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, density: Number(event.target.value) } }))} /></label> : <><label className="mini-range"><span>{t("水平位置", "Horizontal position")} <b>{settings.watermark.positionX}%</b></span><input type="range" min="0" max="100" step="1" value={settings.watermark.positionX} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, positionX: Number(event.target.value) } }))} /></label><label className="mini-range"><span>{t("垂直位置", "Vertical position")} <b>{settings.watermark.positionY}%</b></span><input type="range" min="0" max="100" step="1" value={settings.watermark.positionY} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, positionY: Number(event.target.value) } }))} /></label></>}
-                  <div className={`watermark-color-row ${settings.watermark.kind === "image" ? "image-only" : ""}`}>{settings.watermark.kind === "text" && <label>{t("文字色", "Text color")} <input type="color" value={settings.watermark.color} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, color: event.target.value } }))} /></label>}<label className="mini-range"><span>{t("透明度", "Opacity")} <b>{settings.watermark.opacity}%</b></span><input type="range" min="1" max="100" step="1" value={settings.watermark.opacity} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, opacity: Number(event.target.value) } }))} /></label></div>
-                  {settings.watermark.kind === "text" && <div className="shadow-row"><label><input type="checkbox" checked={settings.watermark.shadow} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, shadow: event.target.checked } }))} /> {t("阴影", "Shadow")}</label>{settings.watermark.shadow && <><input aria-label={t("阴影颜色", "Shadow color")} type="color" value={settings.watermark.shadowColor} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, shadowColor: event.target.value } }))} /><label className="mini-range"><span>{t("模糊", "Blur")} <b>{settings.watermark.shadowBlur}px</b></span><input type="range" min="0" max="40" step="1" value={settings.watermark.shadowBlur} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, shadowBlur: Number(event.target.value) } }))} /></label></>}</div>}
+                  <div className={`watermark-color-row ${settings.watermark.kind === "image" ? "image-only" : ""}`}>{settings.watermark.kind === "text" && <label>{t("文字色", "Text colour")} <input type="color" value={settings.watermark.color} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, color: event.target.value } }))} /></label>}<label className="mini-range"><span>{t("透明度", "Opacity")} <b>{settings.watermark.opacity}%</b></span><input type="range" min="1" max="100" step="1" value={settings.watermark.opacity} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, opacity: Number(event.target.value) } }))} /></label></div>
+                  {settings.watermark.kind === "text" && <div className="shadow-row"><label><input type="checkbox" checked={settings.watermark.shadow} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, shadow: event.target.checked } }))} /> {t("阴影", "Shadow")}</label>{settings.watermark.shadow && <><input aria-label={t("阴影颜色", "Shadow colour")} type="color" value={settings.watermark.shadowColor} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, shadowColor: event.target.value } }))} /><label className="mini-range"><span>{t("模糊", "Blur")} <b>{settings.watermark.shadowBlur}px</b></span><input type="range" min="0" max="40" step="1" value={settings.watermark.shadowBlur} onChange={(event) => setSettings((current) => ({ ...current, watermark: { ...current.watermark, shadowBlur: Number(event.target.value) } }))} /></label></>}</div>}
                 </>}
               </div>}
             </div>
@@ -4857,7 +4860,7 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
               <div className="preference-row column">
                 <div><strong>{t("服务类型", "Provider")}</strong><small>{t("从工作台或图库直接上传并复制链接", "Upload from the workbench or library and copy the URL")}</small></div>
                 <div className="preference-segments upload-provider-segments">
-                  {([['webdav', 'WebDAV'], ['s3', 'S3 / MinIO'], ['r2', 'Cloudflare R2'], ['oss', '阿里云 OSS'], ['ftp', 'FTP'], ['sftp', 'SFTP']] as const).map(([value, label]) => <button className={uploadSettings.provider === value ? "active" : ""} type="button" key={value} onClick={() => setUploadSettings((current) => ({ ...current, provider: value, region: value === "r2" ? "auto" : value === "s3" && current.region === "auto" ? "us-east-1" : current.region, port: value === "ftp" ? 21 : value === "sftp" ? 22 : current.port }))}>{label}</button>)}
+                  {([['webdav', 'WebDAV'], ['s3', 'S3 / MinIO'], ['r2', 'Cloudflare R2'], ['oss', t('阿里云 OSS', 'Alibaba Cloud OSS')], ['ftp', 'FTP'], ['sftp', 'SFTP']] as const).map(([value, label]) => <button className={uploadSettings.provider === value ? "active" : ""} type="button" key={value} onClick={() => setUploadSettings((current) => ({ ...current, provider: value, region: value === "r2" ? "auto" : value === "s3" && current.region === "auto" ? "us-east-1" : current.region, port: value === "ftp" ? 21 : value === "sftp" ? 22 : current.port }))}>{label}</button>)}
                 </div>
               </div>
               <div className="upload-grid">
@@ -4904,7 +4907,7 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
 
             {preferenceSection === "about" && <section className="preference-card about-card">
               <div className="preference-card-heading"><span>{t("关于 PicLite", "About PicLite")}</span><small>{t("版本与运行环境", "Version and runtime")}</small></div>
-              <div className="about-product"><span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span><div><strong>PicLite 图轻 · v{APP_VERSION}</strong><small>{t(`更新日期 ${APP_RELEASE_DATE}`, `Updated ${APP_RELEASE_DATE}`)} · Tauri 2 + Rust</small></div><em>OPEN SOURCE</em></div>
+              <div className="about-product"><span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span><div><strong>{t("PicLite 图轻", "PicLite")} · v{APP_VERSION}</strong><small>{t(`更新日期 ${APP_RELEASE_DATE}`, `Updated ${APP_RELEASE_DATE}`)} · Tauri 2 + Rust</small></div><em>OPEN SOURCE</em></div>
               <p>{t("图片在本机处理，不上传到 PicLite 服务器。桌面端使用系统 WebView，因此安装包不携带完整浏览器内核。", "Images are processed locally and are never uploaded to PicLite. The desktop app uses the system WebView instead of bundling a browser engine.")}</p>
               <p className="license-note">{t("PicLite 以 GPL-3.0-or-later 开源；自动化工作流参考 FuzzyIdeas 的 Clop，PicLite 保留独立品牌和跨平台实现。", "PicLite is open source under GPL-3.0-or-later. Its automation workflow is inspired by FuzzyIdeas' Clop while retaining independent branding and a cross-platform implementation.")}</p>
               <div className="about-links"><button type="button" onClick={() => openReleasePage("https://github.com/amiaoapp/PicLite")}>{t("GitHub 项目", "GitHub project")}</button><button type="button" onClick={() => openReleasePage("https://github.com/amiaoapp/PicLite/blob/main/LICENSE")}>{t("GPLv3 许可", "GPLv3 license")}</button><button type="button" onClick={() => showToast(`PicLite ${APP_VERSION} · Tauri 2 + Rust`)}>{t("版本信息", "Version information")}</button>{nativeBridge && (updateInfo?.available ? <UpdateButton key={updateInfo.latestVersion} api={nativeBridge} info={updateInfo} t={t} onError={showToast} /> : <button type="button" disabled={checkingUpdate} onClick={() => void checkForUpdates(true)}>{checkingUpdate ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}</button>)}</div>
@@ -4915,7 +4918,7 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
 
       {interfaceStyle === "studio" && <StudioStatus count={items.length} saving={selected?.outputBytes ? formatBytes(selected.outputBytes) : t("等待图片", "Waiting for images")} language={desktopPreferences.language} />}
       {presetDialogOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPresetDialogOpen(false); }}><form className="preset-dialog" onSubmit={(event) => { event.preventDefault(); saveCustomPreset(); }}><span className="eyebrow">SAVE PRESET</span><h2>{t("保存当前压缩参数", "Save current compression settings")}</h2><p>{t("目标大小、画质、尺寸、格式、元数据和水印会一起保存，下次启动仍然可用。", "Target size, quality, dimensions, format, metadata and watermark settings are saved for future launches.")}</p><input autoFocus value={presetName} maxLength={24} placeholder={t("例如：报名照 200 KB", "For example: application photo 200 KB")} onChange={(event) => setPresetName(event.target.value)} /><div><button type="button" onClick={() => setPresetDialogOpen(false)}>{t("取消", "Cancel")}</button><button className="primary" type="submit" disabled={!presetName.trim()}>{t("保存预设", "Save preset")}</button></div></form></div>}
-      {galleryPreview && <div className="gallery-lightbox" role="dialog" aria-modal="true" aria-label={`预览 ${galleryPreview.name}`} onMouseDown={(event) => { if (event.target === event.currentTarget) setGalleryPreviewId(null); }}>
+      {galleryPreview && <div className="gallery-lightbox" role="dialog" aria-modal="true" aria-label={t(`预览 ${galleryPreview.name}`, `Preview ${galleryPreview.name}`)} onMouseDown={(event) => { if (event.target === event.currentTarget) setGalleryPreviewId(null); }}>
         <header><div><span>QUICK LOOK</span><strong title={galleryPreview.name}>{galleryPreview.name}</strong></div><button type="button" aria-label={t("关闭预览", "Close preview")} title={t("关闭（Esc）", "Close (Esc)")} onClick={() => setGalleryPreviewId(null)}>×</button></header>
         <div className="gallery-lightbox-image"><img src={galleryPreview.previewUrl} alt={galleryPreview.name} /></div>
         <footer><span>{galleryPreview.width} × {galleryPreview.height} · {formatBytes(galleryPreview.outputBytes)} <b>{sizeChangeLabel(galleryPreview.originalBytes, galleryPreview.outputBytes)}</b></span><div><button type="button" title={t("上一张（←）", "Previous (←)")} onClick={() => { const index = galleryItems.findIndex((item) => item.id === galleryPreview.id); const next = galleryItems[(index - 1 + galleryItems.length) % galleryItems.length]; setGallerySelectedId(next.id); setGalleryPreviewId(next.id); }}>←</button><button type="button" onClick={() => void copyGalleryResult(galleryPreview)}>⧉ {t("复制结果图", "Copy result")}</button>{nativeBridge && (galleryPreview.outputPath || galleryPreview.sourcePath) && <button type="button" onClick={() => void nativeBridge.revealPath(galleryPreview.outputPath || galleryPreview.sourcePath!)}>⌑ {t("定位", "Reveal")}</button>}<button type="button" title={t("下一张（→）", "Next (→)")} onClick={() => { const index = galleryItems.findIndex((item) => item.id === galleryPreview.id); const next = galleryItems[(index + 1) % galleryItems.length]; setGallerySelectedId(next.id); setGalleryPreviewId(next.id); }}>→</button></div></footer>

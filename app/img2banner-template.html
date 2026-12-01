@@ -328,6 +328,98 @@ input[type=checkbox] {accent-color: var(--accent); width:14px; height:14px; curs
 
   <script>
   (function(){
+    const isEn = document.documentElement.lang === 'en';
+    const tr = (zh, en) => isEn ? en : zh;
+    if (isEn) {
+      document.title = 'PicLite Cover Maker';
+      const textMap = {
+        '封面制作': 'Cover maker',
+        '组合背景、图片与文字，实时预览': 'Combine background, image and text with live preview',
+        '格式': 'Format',
+        '质量': 'Quality',
+        '复制图片': 'Copy image',
+        '导出图片': 'Export',
+        '图层设置': 'Layers',
+        '从底板到文字，逐层调整': 'Adjust layers from canvas to text',
+        '封面参数自动保存，供悬浮窗“自动封面”使用': 'Settings save automatically for Floating Auto cover',
+        '工程预设': 'Project preset',
+        '导入': 'Import',
+        '保存预设': 'Save preset',
+        '背景与画布': 'Background & canvas',
+        '设置尺寸、底色与背景图片': 'Set size, fill colour and background image',
+        '画布宽高': 'Canvas size',
+        '背景填充': 'Background',
+        '透明': 'Transparent',
+        '点击或拖入图片 (自动铺满底板)': 'Click or drop image (fills canvas)',
+        '移除图片': 'Remove image',
+        '底板留白': 'Padding',
+        '边框/圆角': 'Border',
+        '无框': 'None',
+        '实线': 'Solid',
+        '虚线': 'Dashed',
+        '发光/阴影': 'Shadow',
+        '主体图片': 'Subject image',
+        '导入素材，调整裁切与外观': 'Import artwork, crop and style it',
+        '拖拽/粘贴图源素材': 'Drop or paste source image',
+        '内部裁切定位区': 'Inner crop preview',
+        '拖拽调整裁切位置，滚轮精细缩放': 'Drag to reposition crop; scroll to zoom',
+        '重置内部图': 'Reset crop',
+        '在预览画布中拖拽图片可调整位置': 'Drag the image on the preview canvas to move it',
+        '整体大小': 'Size',
+        '内部缩放': 'Zoom',
+        '外框/圆角': 'Border',
+        '发光阴影': 'Shadow',
+        '文字图层': 'Text layer',
+        '添加标题，设置字体与文字底板': 'Add a title, font and badge background',
+        '文字内容': 'Text',
+        '字体族': 'Font',
+        '系统默认': 'System default',
+        '微软雅黑': 'Microsoft YaHei',
+        '苹方': 'PingFang SC',
+        '黑体': 'SimHei',
+        '读取本地': 'Local fonts',
+        '文字大小': 'Text size',
+        '字体角度': 'Angle',
+        '开启文字阴影': 'Text shadow',
+        '底色填充': 'Badge fill',
+        '开启': 'Enable',
+        '底板边框': 'Badge border',
+        '底板发光': 'Badge glow',
+        '实时预览': 'Live preview',
+        '切换为深色': 'Switch to dark',
+        '还原': 'Reset',
+        '拖拽图片或文字调整位置。预览比例不影响导出尺寸。': 'Drag image or text to reposition. Preview zoom does not affect export size.',
+      };
+      const attrMap = {
+        '粗细': 'Width',
+        '圆角': 'Corner radius',
+        '模糊': 'Blur',
+        '模糊度': 'Blur',
+        '整体宽高 px': 'Size (px)',
+        '缩放比 %': 'Zoom (%)',
+        '留空不显示 (可拖拽)': 'Leave blank to hide (draggable)',
+        '字号': 'Font size',
+        '旋转角度': 'Rotation angle',
+        '透明度 %': 'Opacity (%)',
+        '切换主题': 'Toggle theme',
+        '重置视图比例': 'Reset preview zoom',
+      };
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const trimmed = node.nodeValue.trim();
+        if (trimmed && textMap[trimmed]) {
+          node.nodeValue = node.nodeValue.replace(trimmed, textMap[trimmed]);
+        }
+      }
+      document.querySelectorAll('[title],[placeholder],[aria-label]').forEach(el => {
+        for (const attr of ['title', 'placeholder', 'aria-label']) {
+          const val = el.getAttribute(attr);
+          if (val && attrMap[val]) el.setAttribute(attr, attrMap[val]);
+        }
+      });
+    }
+
     // === 需要保存状态的完整 ID 列表 ===
     const stateIds = [
       'canvasW', 'canvasH', 'transparent', 'bgColor', 'bgPadding', 'bgBorderType', 'bgBorderWidth', 'bgBorderColor', 'bgRadius', 'bgShadow', 'bgShadowColor', 'bgShadowBlur',
@@ -390,11 +482,11 @@ input[type=checkbox] {accent-color: var(--accent); width:14px; height:14px; curs
       if(name === 'dark') {
           document.documentElement.setAttribute('data-theme','dark');
           iconMoon.style.display = 'none'; iconSun.style.display = 'block';
-          themeLabel.textContent = '切换为浅色';
+          themeLabel.textContent = tr('切换为浅色', 'Switch to light');
       } else {
           document.documentElement.removeAttribute('data-theme');
           iconMoon.style.display = 'block'; iconSun.style.display = 'none';
-          themeLabel.textContent = '切换为深色';
+          themeLabel.textContent = tr('切换为深色', 'Switch to dark');
       }
       if(save) localStorage.setItem('img2banner-theme', name);
     }
@@ -524,9 +616,9 @@ input[type=checkbox] {accent-color: var(--accent); width:14px; height:14px; curs
                 }
 
                 saveQuickPreset();
-                alert('预设导入成功！');
+                alert(tr('预设导入成功！', 'Preset imported.'));
             } catch (err) {
-                alert('读取失败：这不是有效的预设文件！');
+                alert(tr('读取失败：这不是有效的预设文件！', 'Failed to import: invalid preset file.'));
             }
             importInput.value = '';
         };
@@ -855,7 +947,7 @@ input[type=checkbox] {accent-color: var(--accent); width:14px; height:14px; curs
     });
 
     document.getElementById('loadLocalFontBtn').addEventListener('click', async () => {
-        if (!window.queryLocalFonts) { alert('浏览器不支持读取本地字体。'); return; }
+        if (!window.queryLocalFonts) { alert(tr('浏览器不支持读取本地字体。', 'This browser does not support reading local fonts.')); return; }
         try {
             const fonts = await window.queryLocalFonts(); const fontSet = new Set();
             fonts.forEach(f => fontSet.add(f.family));
@@ -863,8 +955,8 @@ input[type=checkbox] {accent-color: var(--accent); width:14px; height:14px; curs
             [...fontSet].sort().forEach(family => {
                 const opt = document.createElement('option'); opt.value = `"${family}", sans-serif`; opt.textContent = family; fontSel.appendChild(opt);
             });
-            alert(`成功加载了 ${fontSet.size} 个本地字体！`);
-        } catch (err) { alert('读取字体失败，可能未授予权限。'); }
+            alert(tr(`成功加载了 ${fontSet.size} 个本地字体！`, `Loaded ${fontSet.size} local ${fontSet.size === 1 ? 'font' : 'fonts'}.`));
+        } catch (err) { alert(tr('读取字体失败，可能未授予权限。', 'Could not read local fonts; permission may have been denied.')); }
     });
 
     document.getElementById('downloadBtn').addEventListener('click', ()=>{
@@ -877,7 +969,7 @@ input[type=checkbox] {accent-color: var(--accent); width:14px; height:14px; curs
     });
 
     document.getElementById('copyBtn').addEventListener('click', async ()=>{
-        try{ exportCanvas().toBlob(async blob =>{ if(!blob) return; await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); alert('已复制到剪贴板！'); }, 'image/png'); }catch(e){ alert('复制失败'); }
+        try{ exportCanvas().toBlob(async blob =>{ if(!blob) return; await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); alert(tr('已复制到剪贴板！', 'Copied to clipboard.')); }, 'image/png'); }catch(e){ alert(tr('复制失败', 'Copy failed')); }
     });
 
     // The visible editor and floating action use this same rendering engine.
@@ -892,18 +984,18 @@ input[type=checkbox] {accent-color: var(--accent); width:14px; height:14px; curs
         if (bgImg && !backgroundCache.has(bgImg)) backgroundCache.set(bgImg, imgToBase64(bgImg));
         const state = { version: 1, ui, pos: { iconPos, textPos }, images: { bg: bgImg ? backgroundCache.get(bgImg) : null } };
         try { localStorage.setItem(presetKey, JSON.stringify(state)); }
-        catch { document.getElementById('quickPresetStatus').textContent = '封面预设保存失败，请减少背景图片大小'; }
+        catch { document.getElementById('quickPresetStatus').textContent = tr('封面预设保存失败，请减少背景图片大小', 'Failed to save cover preset; use a smaller background image.'); }
     }
     const loadPresetImage = source => new Promise((resolve, reject) => {
         if (!source) return resolve(null);
         const image = new Image(); image.onload = () => resolve(image);
-        image.onerror = () => reject(new Error('无法读取封面预设图片')); image.src = source;
+        image.onerror = () => reject(new Error(tr('无法读取封面预设图片', 'Could not load cover preset image'))); image.src = source;
     });
     async function restoreQuickPreset() {
         const raw = localStorage.getItem(presetKey);
         if (!raw) return false;
         const state = JSON.parse(raw);
-        if (state.version !== 1 || !state.ui) throw new Error('封面预设无效，请在封面制作中重新保存');
+        if (state.version !== 1 || !state.ui) throw new Error(tr('封面预设无效，请在封面制作中重新保存', 'Invalid cover preset; save it again in Cover maker.'));
         restoringPreset = true;
         try {
             stateIds.forEach(id => {
@@ -912,7 +1004,7 @@ input[type=checkbox] {accent-color: var(--accent); width:14px; height:14px; curs
                 if (el.type === 'checkbox') el.checked = state.ui[id]; else el.value = state.ui[id];
                 const number = document.getElementById(id + 'Num'); if (number) number.value = el.value;
             });
-            if (!(+canvasW.value > 0 && +canvasW.value <= 8192 && +canvasH.value > 0 && +canvasH.value <= 8192)) throw new Error('封面尺寸须在 1–8192 px 内');
+            if (!(+canvasW.value > 0 && +canvasW.value <= 8192 && +canvasH.value > 0 && +canvasH.value <= 8192)) throw new Error(tr('封面尺寸须在 1–8192 px 内', 'Cover dimensions must be within 1–8192 px.'));
             if (state.pos) { iconPos = state.pos.iconPos || iconPos; textPos = state.pos.textPos || textPos; }
             bgImg = await loadPresetImage(state.images?.bg);
             removeBgImgBtn.style.display = bgImg ? 'block' : 'none';
@@ -931,14 +1023,14 @@ input[type=checkbox] {accent-color: var(--accent); width:14px; height:14px; curs
     window.picLiteCover = {
         ready: presetReady,
         async render(source) {
-            if (!await presetReady) throw new Error('请先在“封面制作”中设置封面预设，参数会自动保存');
+            if (!await presetReady) throw new Error(tr('请先在“封面制作”中设置封面预设，参数会自动保存', 'Configure a cover preset in Cover maker first; settings save automatically.'));
             origImg = await loadPresetImage(source);
             // New photos use the preset zoom and a fresh centred crop.
             crop = { zoom: +zoom.value / 100 };
             await generateInnerFromOrig();
             await document.fonts.ready;
             draw();
-            const blob = await new Promise((resolve, reject) => exportCanvas().toBlob(value => value ? resolve(value) : reject(new Error('封面生成失败')), 'image/png'));
+            const blob = await new Promise((resolve, reject) => exportCanvas().toBlob(value => value ? resolve(value) : reject(new Error(tr('封面生成失败', 'Failed to render cover'))), 'image/png'));
             return { blob, format: format.value.split('/')[1], quality: Math.max(1, Math.min(100, +qualityNum.value || 86)) };
         }
     };
