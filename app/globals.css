@@ -2127,3 +2127,5 @@ html[data-theme="dark"] .desktop-app .settings-panel > .panel-heading,
 html[data-theme="dark"] .desktop-app .settings-panel > .settings-footer {
   background: var(--surface, #141b17);
 }
+
+.operation-reminder { flex: 1 1 100px; min-width: 0; padding-inline: 8px; color: var(--muted); font-size: 10px; line-height: 1.35; text-align: center; }

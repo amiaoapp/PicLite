@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DEFAULT_BATCH_CONCURRENCY, estimateBatchMemory, estimateImageMemory,
+  DEFAULT_BATCH_CONCURRENCY, MAX_BATCH_CONCURRENCY, estimateBatchMemory, estimateImageMemory,
   normalizeBatchConcurrency, projectedMemoryUsage, runCompressionBatch, summarizeBatchMemory,
 } from '../app/batch-compression.ts';
 
@@ -9,15 +9,17 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 
 test('batch limits and memory estimates use the largest simultaneous jobs', () => {
   assert.equal(DEFAULT_BATCH_CONCURRENCY, 4);
-  assert.equal(normalizeBatchConcurrency(33), 32);
+  assert.equal(MAX_BATCH_CONCURRENCY, 128);
+  assert.equal(normalizeBatchConcurrency(129), 128);
+  assert.equal(normalizeBatchConcurrency(33), 33);
   assert.equal(normalizeBatchConcurrency(0), 1);
   const large = { width: 4000, height: 3000, originalBytes: 2_000_000 };
   const small = { width: 100, height: 200, originalBytes: 6000 };
   const queue = summarizeBatchMemory([small, large]);
   const single = estimateImageMemory(large.width, large.height, large.originalBytes);
   assert.equal(estimateBatchMemory(queue, 1), single);
-  assert.equal(estimateBatchMemory(queue, 32), single + estimateImageMemory(small.width, small.height, small.originalBytes));
-  assert.equal(estimateBatchMemory(summarizeBatchMemory([{ ...large, animated: true }, small]), 32), single);
+  assert.equal(estimateBatchMemory(queue, 128), single + estimateImageMemory(small.width, small.height, small.originalBytes));
+  assert.equal(estimateBatchMemory(summarizeBatchMemory([{ ...large, animated: true }, small]), 128), single);
   assert.equal(projectedMemoryUsage({ totalBytes: 100, availableBytes: 30 }, 10), 0.8);
   assert.ok(projectedMemoryUsage({ totalBytes: 100, availableBytes: 30 }, 11) > 0.8);
 });

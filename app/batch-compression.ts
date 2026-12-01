@@ -1,4 +1,4 @@
-export const MAX_BATCH_CONCURRENCY = 32;
+export const MAX_BATCH_CONCURRENCY = 128;
 export const DEFAULT_BATCH_CONCURRENCY = 4;
 export const BATCH_CONCURRENCY_KEY = "piclite.batchConcurrency.v1";
 export const BATCH_MEMORY_QUEUE_KEY = "piclite.batchMemoryQueue.v1";

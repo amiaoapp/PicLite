@@ -1,6 +1,8 @@
 "use client";
 
 import { BatchPerformanceSettings } from "./batch-performance-settings";
+import { nativeExportBatches } from "./native-export-batches";
+import { createZipBlob } from "./zip-export";
 import { BATCH_MEMORY_QUEUE_KEY, readBatchConcurrency, runCompressionBatch, summarizeBatchMemory, type SystemMemory } from "./batch-compression";
 import { UpdateButton } from "../desktop/update-button";
 import type { DesktopUpdateBridge, UpdateInfo } from "../desktop/update-types";
@@ -364,6 +366,7 @@ type CompressionSettings = {
 };
 
 type DesktopPreferences = InterfaceTypography & {
+  exportPackaging: "individual" | "zip";
   exportMode: Exclude<ExportMode, "download">;
   exportSuffix: string;
   exportFolder: string;
@@ -782,6 +785,7 @@ const DEFAULT_SETTINGS: CompressionSettings = {
 const DEFAULT_DESKTOP_PREFERENCES: DesktopPreferences = {
   ...DEFAULT_INTERFACE_TYPOGRAPHY,
   exportMode: "same-folder",
+  exportPackaging: "individual",
   exportSuffix: "-piclite",
   exportFolder: "",
   renameTemplate: "{name}{suffix}",
@@ -2480,6 +2484,7 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
   const [exportFolderName, setExportFolderName] = useState(() => loadStoredDesktopPreferences().exportFolder);
   const [localFonts, setLocalFonts] = useState<string[]>(["Microsoft YaHei", "PingFang SC", "Arial", "SimSun"]);
   const [toast, setToast] = useState<string | null>(null);
+  const [operationHint, setOperationHint] = useState<string | null>(null);
   const [watcherSettings, setWatcherSettings] = useState<WatcherSettings>(() => {
     if (typeof window === "undefined") return DEFAULT_WATCHER_SETTINGS;
     try {
@@ -3483,6 +3488,32 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
   const exportItems = useCallback(async (requestedItems: ImageItem[]) => {
     if (!requestedItems.length || batchRunningRef.current) return;
     let effectiveExportMode = exportMode;
+    if (desktopPreferences.exportPackaging === "zip") {
+      batchRunningRef.current = true;
+      livePreviewGenerationRef.current += 1;
+      setExporting(true);
+      try {
+        await livePreviewRunningRef.current;
+        const prepared = await prepareItemsForExport(requestedItems, false);
+        const suffix = cleanSuffix(exportSuffix);
+        const entries = prepared.map(({ item, blob }) => ({ name: outputName(item, suffix, desktopPreferences.renameTemplate), blob }));
+        const archive = await createZipBlob(entries);
+        const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+        const anchor = document.createElement("a");
+        const url = URL.createObjectURL(archive);
+        anchor.href = url;
+        anchor.download = `PicLite-${stamp}.zip`;
+        anchor.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        showToast(t(`已打包 ${entries.length} 张图片，ZIP 正在下载`, `Packed ${entries.length} images; ZIP download started`));
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : t("ZIP 打包失败", "ZIP packaging failed"));
+      } finally {
+        batchRunningRef.current = false;
+        setExporting(false);
+      }
+      return;
+    }
     if (effectiveExportMode === "overwrite" && settings.format !== "keep") {
       showToast(t("覆盖源文件时请将输出格式设为“保持原格式”", "Select Keep original format before replacing source files"));
       return;
@@ -3523,17 +3554,30 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
         if ((effectiveExportMode === "overwrite" || effectiveExportMode === "same-folder") && prepared.some(({ item }) => !item.sourcePath)) {
           throw new Error(t("有图片不是通过“添加图片”导入，无法定位源文件夹", "Some images have no source folder because they were not imported with Add images"));
         }
-        const payloadItems: NativeExportItem[] = [];
-        for (const { item, blob } of prepared) {
-          payloadItems.push({ sourcePath: item.sourcePath, outputName: outputName(item, suffix, desktopPreferences.renameTemplate), data: new Uint8Array(await blob.arrayBuffer()) });
+        let written = 0;
+        try {
+          for (const batch of nativeExportBatches(prepared, entry => entry.blob.size)) {
+            const payloadItems: NativeExportItem[] = [];
+            for (const { item, blob } of batch) {
+              payloadItems.push({ sourcePath: item.sourcePath, outputName: outputName(item, suffix, desktopPreferences.renameTemplate), data: new Uint8Array(await blob.arrayBuffer()) });
+            }
+            const result = await nativeBridge.exportImages({ mode: effectiveExportMode, suffix, fixedFolder: exportFolderName || undefined, items: payloadItems });
+            if (!result.ok) throw new Error(result.error || t("导出失败", "Export failed"));
+            if (result.paths?.length !== batch.length) throw new Error(t("系统返回的导出文件数量不一致", "The system returned an unexpected number of exported files"));
+            for (let index = 0; index < batch.length; index += 1) {
+              const { item, blob } = batch[index];
+              await saveItemToGallery(item, blob, result.paths[index]);
+              written += 1;
+            }
+          }
+        } catch (error) {
+          if (written > 0) {
+            const message = error instanceof Error ? error.message : t("导出失败", "Export failed");
+            throw new Error(t(`已写入 ${written} 张，后续导出失败：${message}`, `${written} images were written before export failed: ${message}`));
+          }
+          throw error;
         }
-        const result = await nativeBridge.exportImages({ mode: effectiveExportMode, suffix, fixedFolder: exportFolderName || undefined, items: payloadItems });
-        if (!result.ok) throw new Error(result.error || t("导出失败", "Export failed"));
-        for (let index = 0; index < prepared.length; index += 1) {
-          const { item, blob } = prepared[index];
-          await saveItemToGallery(item, blob, result.paths?.[index]);
-        }
-        showToast(t(`已写入 ${result.paths?.length || prepared.length} 个文件`, `Wrote ${result.paths?.length || prepared.length} files`));
+        showToast(t(`已写入 ${written} 个文件`, `Wrote ${written} files`));
         return;
       }
 
@@ -3561,7 +3605,7 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
       batchRunningRef.current = false;
       setExporting(false);
     }
-  }, [chooseExportFolder, desktopPreferences.confirmOverwrite, desktopPreferences.renameTemplate, downloadItem, exportFolderName, exportMode, exportSuffix, nativeBridge, prepareItemsForExport, saveItemToGallery, settings.format, showToast, t]);
+  }, [chooseExportFolder, desktopPreferences.confirmOverwrite, desktopPreferences.exportPackaging, desktopPreferences.renameTemplate, downloadItem, exportFolderName, exportMode, exportSuffix, nativeBridge, prepareItemsForExport, saveItemToGallery, settings.format, showToast, t]);
 
   const exportAll = useCallback(() => void exportItems(itemsRef.current), [exportItems]);
   const exportSelected = useCallback(() => {
@@ -4321,9 +4365,14 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
                   {apngOutput && targetMissed && <span className="result-size-warning">{t("保留全部帧，未达到目标体积", "All frames kept; size target not met")}</span>}
                 </div>}
               </div>
+              <div className="operation-reminder" aria-live="polite">{operationHint}</div>
               <div className="result-actions">
                 <IconButton label={t("仅导出当前图片", "Export selected image")} symbol="↓" disabled={!selected || exporting || processingAll} onClick={exportSelected} />
-                <button className="export-button" type="button" disabled={!items.length || exporting || processingAll} onClick={exportAll}><span aria-hidden="true">↓</span> {exporting ? t("正在导出", "Exporting") : t("导出全部", "Export all")}</button>
+                <button className="export-button" type="button" disabled={!items.length || exporting || processingAll}
+                  onMouseEnter={() => setOperationHint(t("想加快批量压缩和导出？可在设置中提高并行处理数。", "Speed up batch compression and export by increasing concurrency in Settings."))}
+                  onMouseLeave={() => setOperationHint(null)}
+                  onFocus={() => setOperationHint(t("想加快批量压缩和导出？可在设置中提高并行处理数。", "Speed up batch compression and export by increasing concurrency in Settings."))}
+                  onBlur={() => setOperationHint(null)} onClick={exportAll}><span aria-hidden="true">↓</span> {exporting ? t("正在导出", "Exporting") : t("导出全部", "Export all")}</button>
               </div>
             </div>
           </section>
@@ -4489,6 +4538,9 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
             </details>
 
             <div className="setting-section export-settings">
+              <label className="setting-label" htmlFor="export-packaging">{t("批量导出方式", "Batch export")}</label>
+              <div className="select-wrap"><select id="export-packaging" value={desktopPreferences.exportPackaging} onChange={(event) => { const value = event.target.value as DesktopPreferences["exportPackaging"]; setDesktopPreferences((current) => ({ ...current, exportPackaging: value })); }}><option value="individual">{t("逐张导出", "Separate image files")}</option><option value="zip">{t("打包为 ZIP", "Package as ZIP")}</option></select></div>
+              {desktopPreferences.exportPackaging === "zip" && <p className="setting-hint">{t("ZIP 会下载到系统默认下载位置，图片数据不重新压缩；“导出位置”仅用于逐张导出。", "The ZIP downloads to your default Downloads folder. Image data is preserved; Export location applies to separate files only.")}</p>}
               <label className="setting-label" htmlFor="export-mode">{t("导出位置", "Export location")}</label>
               <div className="select-wrap"><select id="export-mode" value={exportMode} onChange={(event) => { const mode = event.target.value as ExportMode; setExportMode(mode); if (nativeBridge && mode !== "download") setDesktopPreferences((current) => ({ ...current, exportMode: mode })); }}>{!nativeBridge && <option value="download">{t("浏览器下载", "Browser download")}</option>}<option value="overwrite">{t("覆盖源文件", "Replace original")}</option><option value="same-folder">{t("原文件夹重命名", "Rename in original folder")}</option><option value="fixed-folder">{t("固定文件夹", "Fixed folder")}</option></select></div>
               {exportMode !== "overwrite" && <label className="suffix-input">{t("文件名后缀", "Filename suffix")}<input value={exportSuffix} onChange={(event) => { const value = event.target.value; setExportSuffix(value); if (nativeBridge) setDesktopPreferences((current) => ({ ...current, exportSuffix: value })); }} placeholder="-piclite" /></label>}
@@ -4503,7 +4555,11 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
                 <span>{t("实时试压结果", "Live result")}</span>
                 <strong>{selected.status === "processing" ? t("计算中…", "Calculating…") : selected.outputBytes != null ? formatBytes(selected.outputBytes) : "—"}</strong>
               </div>}
-              <button className="compress-button" type="button" disabled={!items.length || processingAll || exporting} aria-busy={processingAll} onClick={processAll}>
+              <button className="compress-button" type="button" disabled={!items.length || processingAll || exporting} aria-busy={processingAll}
+                onMouseEnter={() => setOperationHint(t("想加快批量压缩和导出？可在设置中提高并行处理数。", "Speed up batch compression and export by increasing concurrency in Settings."))}
+                onMouseLeave={() => setOperationHint(null)}
+                onFocus={() => setOperationHint(t("想加快批量压缩和导出？可在设置中提高并行处理数。", "Speed up batch compression and export by increasing concurrency in Settings."))}
+                onBlur={() => setOperationHint(null)} onClick={processAll}>
                 <HeaderIcon name="spark" width={15} height={15} />
                 <span>{processingAll ? t("正在应用…", "Applying…") : t("按此参数应用到全部", "Apply to all")} <span className="apply-all-count">· {t(`${items.length} 张`, `${items.length} ${items.length === 1 ? "image" : "images"}`)}</span></span>
               </button>

@@ -1010,8 +1010,8 @@ type SettingsSection = "general" | "workbench" | "clipboard" | "files" | "images
 const SETTINGS_SECTIONS = new Set<SettingsSection>(["general", "workbench", "clipboard", "files", "images", "dropzone", "zones", "floating", "hosting", "plugins", "shortcuts", "about", "sponsor"]);
 
 const MAIN_DESKTOP_PREFERENCES_KEY = "piclite.desktopPreferences.v1";
-type WorkbenchFileSettings = { exportMode: "same-folder" | "fixed-folder" | "overwrite"; exportSuffix: string; exportFolder: string; renameTemplate: string; confirmOverwrite: boolean };
-const DEFAULT_WORKBENCH_FILE_SETTINGS: WorkbenchFileSettings = { exportMode: "same-folder", exportSuffix: "-piclite", exportFolder: "", renameTemplate: "{name}{suffix}", confirmOverwrite: true };
+type WorkbenchFileSettings = { exportPackaging: "individual" | "zip"; exportMode: "same-folder" | "fixed-folder" | "overwrite"; exportSuffix: string; exportFolder: string; renameTemplate: string; confirmOverwrite: boolean };
+const DEFAULT_WORKBENCH_FILE_SETTINGS: WorkbenchFileSettings = { exportPackaging: "individual", exportMode: "same-folder", exportSuffix: "-piclite", exportFolder: "", renameTemplate: "{name}{suffix}", confirmOverwrite: true };
 function loadWorkbenchFileSettings(): WorkbenchFileSettings {
   try { return { ...DEFAULT_WORKBENCH_FILE_SETTINGS, ...JSON.parse(localStorage.getItem(MAIN_DESKTOP_PREFERENCES_KEY) || "{}") }; }
   catch { return DEFAULT_WORKBENCH_FILE_SETTINGS; }
@@ -1328,6 +1328,7 @@ function Preferences({ api }: { api: PicLiteBridge }) {
         </SettingsCard>
       </>}
       {section === "workbench" && <SettingsCard title={<T language={language} zh="工作台导出与文件" en="Workbench export and files" />} note={<T language={language} zh="只控制主窗口工作台的“导出”按钮，不影响悬浮窗和文件夹监测" en="Controls the main workbench Export button only; floating results and folder watch use their own rules" />}>
+        <SettingsRow title={<T language={language} zh="批量导出方式" en="Batch export" />} note={<T language={language} zh="ZIP 会下载到系统默认下载位置；图片数据不会重新压缩" en="ZIP downloads to the system Downloads folder; image data is not recompressed" />}><Select label="batch export packaging" value={workbenchFiles.exportPackaging} onChange={(value) => patchWorkbenchFiles({ exportPackaging: value })}><option value="individual">{tr(language, "逐张导出", "Separate image files")}</option><option value="zip">{tr(language, "打包为 ZIP", "Package as ZIP")}</option></Select></SettingsRow>
         <SettingsRow title={<T language={language} zh="导出位置" en="Export location" />}><Select label="workbench export placement" value={workbenchFiles.exportMode} onChange={(value) => patchWorkbenchFiles({ exportMode: value })}><option value="same-folder">{tr(language, "原文件夹重命名", "Rename in original folder")}</option><option value="fixed-folder">{tr(language, "固定文件夹", "Fixed folder")}</option><option value="overwrite">{tr(language, "覆盖源文件", "Replace original")}</option></Select></SettingsRow>
         {workbenchFiles.exportMode !== "overwrite" && <SettingsRow title={<T language={language} zh="文件名后缀" en="Filename suffix" />}><input value={workbenchFiles.exportSuffix} onChange={(event) => patchWorkbenchFiles({ exportSuffix: event.target.value })} placeholder="-piclite" /></SettingsRow>}
         {workbenchFiles.exportMode !== "overwrite" && <SettingsRow title={<T language={language} zh="重命名模板" en="Rename template" />} note={<T language={language} zh="支持 {name} {suffix} {date} {time} {datetime} {size} {width} {height} {ext}" en="Supports {name} {suffix} {date} {time} {datetime} {size} {width} {height} {ext}" />}><input value={workbenchFiles.renameTemplate} onChange={(event) => patchWorkbenchFiles({ renameTemplate: event.target.value })} /></SettingsRow>}
