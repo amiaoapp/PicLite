@@ -1,0 +1,74 @@
+name: 发布 PicLite 公告
+
+on:
+  workflow_dispatch:
+    inputs:
+      category:
+        description: "类型：update 更新 / community 社群 / clear 撤下"
+        required: true
+        type: choice
+        options: [update, community, clear]
+      title:
+        description: "标题（撤下时留空）"
+        type: string
+      format:
+        description: "正文格式"
+        required: true
+        default: text
+        type: choice
+        options: [text, html]
+      body:
+        description: "正文（最多 4000 字符）"
+        type: string
+      action_label:
+        description: "按钮文字（可选，例如：加入群聊）"
+        type: string
+      action_url:
+        description: "按钮链接（可选，HTTPS）"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: piclite-announcement
+
+jobs:
+  publish:
+    if: ${{ github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Validate announcement
+        env:
+          NOTICE_ID: ${{ github.run_id }}
+          NOTICE_CATEGORY: ${{ inputs.category }}
+          NOTICE_TITLE: ${{ inputs.title }}
+          NOTICE_FORMAT: ${{ inputs.format }}
+          NOTICE_BODY: ${{ inputs.body }}
+          NOTICE_ACTION_LABEL: ${{ inputs.action_label }}
+          NOTICE_ACTION_URL: ${{ inputs.action_url }}
+        run: node scripts/create-announcement.mjs > "$RUNNER_TEMP/announcement.json"
+      - name: Publish feed
+        run: |
+          branch=piclite-notices
+          status=0
+          git ls-remote --exit-code --heads origin "$branch" >/dev/null || status=$?
+          case "$status" in
+            0)
+              git fetch --no-tags origin "refs/heads/$branch"
+              git switch --detach FETCH_HEAD
+              ;;
+            2) git switch --orphan "$branch" ;;
+            *) exit "$status" ;;
+          esac
+          cp "$RUNNER_TEMP/announcement.json" announcement.json
+          git add announcement.json
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Publish PicLite announcement'
+          git push origin "HEAD:refs/heads/$branch"

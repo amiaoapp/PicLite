@@ -6663,7 +6663,8 @@ fn allowed_external_url(parsed: &Url) -> bool {
         && match host {
             "github.com" => parsed.path().starts_with("/amiaoapp/PicLite"),
             "appmiao.com" | "www.appmiao.com" | "space.bilibili.com" | "v.douyin.com"
-            | "youtube.com" | "www.youtube.com" | "x.com" | "www.x.com" | "t.me" => true,
+            | "youtube.com" | "www.youtube.com" | "x.com" | "www.x.com" | "t.me"
+            | "qm.qq.com" | "qun.qq.com" | "weixin.qq.com" | "mp.weixin.qq.com" => true,
             _ => false,
         }
 }
@@ -7699,6 +7700,10 @@ mod tests {
             "https://www.youtube.com/@amiaoapp",
             "https://x.com/amiaoapp",
             "https://t.me/miaoaaaaa",
+            "https://qm.qq.com/q/example",
+            "https://qun.qq.com/",
+            "https://weixin.qq.com/",
+            "https://mp.weixin.qq.com/",
             "https://github.com/amiaoapp/PicLite/releases",
         ] {
             assert!(

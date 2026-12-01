@@ -6,7 +6,7 @@
 
 图片与动图的本地处理工作台：压缩、对比、转换、缩放、命名，一处完成。
 
-[下载桌面版](https://github.com/amiaoapp/PicLite/releases) · [在线体验](https://amiaoapp.github.io/PicLite/) · [悬浮窗](#悬浮窗) · [Docker 部署](#web-与-docker) · [MCP 接入](docs/MCP.md) · [English](README.en-US.md)
+[下载桌面版](https://github.com/amiaoapp/PicLite/releases) · [在线体验](https://amiaoapp.github.io/PicLite/) · [悬浮窗](#悬浮窗) · [Docker 部署](#web-与-docker) · [MCP 接入](docs/MCP.md) · [公告发布](docs/ANNOUNCEMENTS.md) · [English](README.en-US.md)
 
 </div>
 

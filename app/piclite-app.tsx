@@ -1,5 +1,6 @@
 "use client";
 
+import { AnnouncementCard } from "./announcement-card";
 import { BatchPerformanceSettings } from "./batch-performance-settings";
 import { nativeExportBatches } from "./native-export-batches";
 import { createZipBlob } from "./zip-export";
@@ -2716,6 +2717,10 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
     else window.open(url, "_blank", "noopener,noreferrer");
   }, [nativeBridge, showToast, t, updateInfo?.releaseUrl]);
 
+  const openAnnouncementLink = useCallback((url: string) => {
+    if (nativeBridge) void nativeBridge.openExternal(url).catch(() => showToast(t("无法打开公告链接", "Could not open the announcement link")));
+  }, [nativeBridge, showToast, t]);
+
   const dismissDownloadGuide = useCallback(() => {
     setDownloadGuideVisible(false);
     window.localStorage.setItem("piclite.desktopDownloadGuide.dismissed", "1");
@@ -4218,6 +4223,8 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
           {standalonePreferences ? <IconButton label={t("关闭设置窗口", "Close preferences")} symbol="×" onClick={() => void nativeBridge?.hideCurrentWindow()} /> : <>{!nativeBridge && <span className="privacy-badge"><i /> {t("本地处理，图片不上传", "Local processing")}</span>}<span className="topbar-quick-controls">{!nativeBridge && <button type="button" className="settings-entry-button" title={t("打开设置", "Open settings")} aria-label={t("打开设置", "Open settings")} onClick={() => { setPreferenceSection("general"); setView("preferences"); }}><HeaderIcon name="gear" /></button>}{nativeBridge && <button type="button" className="sponsor-entry-button" title={t("赞助支持", "Support PicLite")} aria-label={t("打开赞助支持", "Open support options")} onClick={() => void nativeBridge.showPreferencesWindow("sponsor")}><HeaderIcon name="heart" /></button>}{nativeBridge && <button type="button" className="settings-entry-button" title={t("打开设置", "Open settings")} aria-label={t("打开设置", "Open settings")} onClick={() => void nativeBridge.showPreferencesWindow("general")}><HeaderIcon name="gear" /></button>}{nativeBridge && <button type="button" className="floating-entry-button" title={t("打开悬浮压缩窗", "Open floating optimiser")} aria-label={t("打开悬浮压缩窗", "Open floating optimiser")} onClick={() => void nativeBridge.showDropzoneWindow()}><HeaderIcon name="floating" /></button>}<AppearanceMenu language={desktopPreferences.language} theme={desktopPreferences.theme} onTheme={theme=>setDesktopPreferences(current=>({...current,theme}))} layout={interfaceStyle} onLayout={setInterfaceStyle} palette={desktopPreferences.colorTheme} onPalette={colorTheme=>setDesktopPreferences(current=>({...current,colorTheme}))}/><button className="language-entry-button" type="button" title={t("切换中文 / English", "Switch Chinese / English")} aria-label={t("切换语言", "Switch language")} onClick={toggleHeaderLanguage}>{desktopPreferences.language === "zh" ? "EN" : "中"}</button></span></>}
         </div>
       </header>
+
+      {!standalonePreferences && <AnnouncementCard language={desktopPreferences.language} openExternal={nativeBridge ? openAnnouncementLink : undefined} />}
 
       {!nativeBridge && downloadGuideVisible && view === "workspace" && <aside className="desktop-download-guide" aria-label={t("PicLite 桌面端下载引导", "Download PicLite for desktop")}>
         <span className="download-mark brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>
