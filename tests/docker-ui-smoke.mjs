@@ -324,7 +324,16 @@ try {
     quality.dispatchEvent(new Event('input', {bubbles:true}));
   })()`);
   const liveResult = await output(encoded.url);
-  await click('button.compress-button');
+  const applyButton = 'button.compress-button';
+  const applyPosition = () => evaluate(`document.querySelector('${applyButton}').getBoundingClientRect().toJSON()`);
+  await evaluate(`document.querySelector('${applyButton}').scrollIntoView({block:'nearest'})`);
+  await settle();
+  const applyBeforeHover = await applyPosition();
+  await move(applyBeforeHover.x + applyBeforeHover.width / 2, applyBeforeHover.y + applyBeforeHover.height / 2);
+  await wait(`!!document.querySelector('.operation-reminder')?.textContent.trim()`);
+  await settle();
+  assert.deepEqual(await applyPosition(), applyBeforeHover, 'The batch hint must not move the button under the pointer');
+  await click(applyButton);
   const reprocessed = await output(liveResult.url);
   report.outputs.push(liveResult, reprocessed);
   const downloads = new Map();

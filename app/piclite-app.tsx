@@ -4376,9 +4376,9 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
               <div className="result-actions">
                 <IconButton label={t("仅导出当前图片", "Export selected image")} symbol="↓" disabled={!selected || exporting || processingAll} onClick={exportSelected} />
                 <button className="export-button" type="button" disabled={!items.length || exporting || processingAll}
-                  onMouseEnter={() => setOperationHint(t("想加快批量压缩和导出？可在设置中提高并行处理数。", "Speed up batch compression and export by increasing concurrency in Settings."))}
+                  onMouseEnter={() => setOperationHint(t("在设置中提高并发，加快批量处理。", "Faster batches: Settings → Concurrency"))}
                   onMouseLeave={() => setOperationHint(null)}
-                  onFocus={() => setOperationHint(t("想加快批量压缩和导出？可在设置中提高并行处理数。", "Speed up batch compression and export by increasing concurrency in Settings."))}
+                  onFocus={() => setOperationHint(t("在设置中提高并发，加快批量处理。", "Faster batches: Settings → Concurrency"))}
                   onBlur={() => setOperationHint(null)} onClick={exportAll}><span aria-hidden="true">↓</span> {exporting ? t("正在导出", "Exporting") : t("导出全部", "Export all")}</button>
               </div>
             </div>
@@ -4563,9 +4563,9 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
                 <strong>{selected.status === "processing" ? t("计算中…", "Calculating…") : selected.outputBytes != null ? formatBytes(selected.outputBytes) : "—"}</strong>
               </div>}
               <button className="compress-button" type="button" disabled={!items.length || processingAll || exporting} aria-busy={processingAll}
-                onMouseEnter={() => setOperationHint(t("想加快批量压缩和导出？可在设置中提高并行处理数。", "Speed up batch compression and export by increasing concurrency in Settings."))}
+                onMouseEnter={() => setOperationHint(t("在设置中提高并发，加快批量处理。", "Faster batches: Settings → Concurrency"))}
                 onMouseLeave={() => setOperationHint(null)}
-                onFocus={() => setOperationHint(t("想加快批量压缩和导出？可在设置中提高并行处理数。", "Speed up batch compression and export by increasing concurrency in Settings."))}
+                onFocus={() => setOperationHint(t("在设置中提高并发，加快批量处理。", "Faster batches: Settings → Concurrency"))}
                 onBlur={() => setOperationHint(null)} onClick={processAll}>
                 <HeaderIcon name="spark" width={15} height={15} />
                 <span>{processingAll ? t("正在应用…", "Applying…") : t("按此参数应用到全部", "Apply to all")} <span className="apply-all-count">· {t(`${items.length} 张`, `${items.length} ${items.length === 1 ? "image" : "images"}`)}</span></span>

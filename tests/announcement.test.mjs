@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { announcementLink, parseAnnouncementFeed } from "../app/announcement.ts";
 
-const script = new URL("../scripts/create-announcement.mjs", import.meta.url);
-const run = (overrides = {}) => spawnSync(process.execPath, [script.pathname], {
+const script = fileURLToPath(new URL("../scripts/create-announcement.mjs", import.meta.url));
+const run = (overrides = {}) => spawnSync(process.execPath, [script], {
   encoding: "utf8",
   env: {
     NOTICE_ID: "123", NOTICE_CATEGORY: "community", NOTICE_TITLE: "加入 PicLite 社群",
