@@ -366,10 +366,10 @@ html[data-theme="dark"] .update-notice { border-color: #304039; background: rgba
 .setting-section { min-width: 0; padding: 12px 16px; border-bottom: 1px solid #edf0ed; }
 .setting-label { display: block; font-size: 11px; font-weight: 700; margin-bottom: 8px; color: var(--ink); }
 .mode-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
-.mode-grid button { min-height: 54px; padding: 5px 3px; border: 1px solid #dfe5e0; border-radius: 7px; background: #fff; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; line-height: 1.2; }
+.mode-grid button { min-height: 54px; padding: 5px 2px; border: 1px solid #dfe5e0; border-radius: 7px; background: #fff; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; line-height: 1.2; }
 .mode-grid button:hover { border-color: #9db1a5; }
 .mode-grid button.active { border-color: var(--deep); background: #f0f7f2; box-shadow: inset 0 0 0 1px var(--deep); }
-.mode-grid button strong { max-width: 100%; overflow-wrap: anywhere; font-size: 10px; }
+.mode-grid button strong { max-width: 100%; overflow-wrap: break-word; font-size: 10px; }
 .mode-grid button:disabled { opacity: .55; cursor: default; }
 .setting-hint { margin: 9px 0 0; color: #919e97; font-size: 8px; line-height: 1.5; }
 .setting-hint i { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: #68a882; margin-right: 4px; }
@@ -451,9 +451,11 @@ html[data-theme="dark"] .update-notice { border-color: #304039; background: rgba
 .watermark-image-picker small { color: #8d9b93; font-size: 8px; }
 .watermark-color-row.image-only { grid-template-columns: 1fr; }
 .watermark-note { margin: 0; padding: 9px 10px; border-radius: 8px; background: #eef4f0; color: #718178; font-size: 8px; line-height: 1.55; }
-.font-picker-row { display: grid; grid-template-columns: 1fr 62px 62px; gap: 5px; }
+.font-picker-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+.font-picker-row .select-wrap { grid-column: 1 / -1; }
 .font-picker-row .select-wrap select { height: 34px; }
 .font-picker-row button, .folder-picker-button { border: 1px solid #dce3de; border-radius: 8px; background: #fff; color: #53665c; font-size: 8px; font-weight: 750; cursor: pointer; }
+.font-picker-row button { min-height: 30px; padding: 4px 6px; white-space: nowrap; }
 .font-picker-row button:hover, .folder-picker-button:hover { border-color: #9eb4a7; background: #f5f8f5; }
 .mini-range { min-height: 46px; display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-anchor: none; }
 .mini-range > span { display: flex; justify-content: space-between; color: #89958f; font-size: 8px; }
@@ -826,7 +828,7 @@ html[data-theme="dark"] .update-notice { border-color: #304039; background: rgba
 .preference-row.column { align-items: stretch; flex-direction: column; gap: 12px; }
 .preference-row > div:first-child { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .preference-row strong { font-size: 10px; }
-.preference-row small { max-width: 450px; overflow: hidden; color: #8c9992; font-size: 8px; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+.preference-row small { max-width: 580px; color: #8c9992; font-size: 8px; line-height: 1.5; white-space: normal; }
 .preference-row.clickable { cursor: pointer; }
 .preference-segments { display: grid; grid-template-columns: repeat(3,1fr); gap: 7px; }
 .preference-badge { padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; color: #4f715f; background: #f2f7f3; font-size: 8px; font-weight: 850; white-space: nowrap; }
@@ -951,7 +953,8 @@ html[data-theme="dark"] .preference-badge { border-color: #34443b; color: #c9dbc
   .settings-panel .setting-section:nth-of-type(even) { border-right: 0; }
   .settings-spacer { display: none; }
   .preview-panel { min-height: calc(100vh - 70px); }
-  .watcher-page { grid-template-columns: 1fr; padding-top: 42px; }
+  .watcher-page, .desktop-app .watcher-page { grid-template-columns: minmax(0, 1fr); padding-top: 42px; }
+  .watcher-page > * { min-width: 0; }
   .rename-page { grid-template-columns: 1fr; padding: 42px 28px 70px; }
   .rename-hero { padding-top: 0; }
   .builtin-tool-page { padding: 28px 28px 60px; }
@@ -2067,7 +2070,7 @@ html[data-palette="white"][data-theme="dark"] {
 html[data-palette="white"][data-theme][data-material="standard"] :is(.app-shell, .desktop-app) { --paper:var(--palette-bg-a); background:var(--paper); }
 html[data-palette="white"][data-theme][data-material="standard"] .desktop-app :is(.topbar, .queue-panel, .settings-panel, .preview-panel) { background:var(--surface); }
 html[data-palette="white"] .drop-dock { --dock-accent:#c8c8c8; --dock-muted:#929292; }
-.palette-picker { grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); }
+.palette-picker { grid-template-columns:repeat(auto-fit,minmax(152px,1fr)); }
 .palette-choice.white .palette-swatch { background:#fff; }
 .palette-choice.white .palette-swatch i:nth-child(1) { background:#fff; }
 .palette-choice.white .palette-swatch i:nth-child(2) { background:#e5e5e5; }
@@ -2100,6 +2103,8 @@ html[data-density] .app-shell.web-app.classic-shell .workspace {
 html[data-density] .app-shell.web-app.classic-shell .workspace > :is(.queue-panel,.preview-panel,.settings-panel) { min-width: 0; min-height: 0; height: 100%; }
 html[data-density] .app-shell.web-app.classic-shell .workspace > .queue-panel { overflow: hidden; }
 html[data-density] .app-shell.web-app.classic-shell .import-actions > button { padding: 4px; gap: 3px; text-align: center; line-height: 1.25; white-space: normal; }
+html[lang="en"] .app-shell.classic-shell .import-actions { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); }
+html[lang="en"] .app-shell.classic-shell .import-actions > button { min-width: 0; min-height: 36px; padding: 6px 8px; gap: 5px; line-height: 1.25; white-space: normal; }
 html[data-density] .app-shell.web-app.classic-shell .workspace > .preview-panel { overflow: hidden; }
 html[data-density] .app-shell.web-app.classic-shell .workspace > .settings-panel { top: auto; position: relative; }
 html[data-density] .app-shell.web-app.studio-shell.studio-shell .workspace { --studio-header: 64px; max-width: 1920px; margin-inline: auto; }

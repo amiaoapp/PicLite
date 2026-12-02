@@ -126,13 +126,14 @@ function useDesktopSettings() {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
       const theme = settings.appearance === "system" ? (media.matches ? "dark" : "light") : settings.appearance;
+      document.documentElement.lang = settings.language === "en" ? "en" : "zh-CN";
       document.documentElement.dataset.theme = theme;
       document.documentElement.dataset.palette = settings.colorTheme;
       document.documentElement.style.colorScheme = theme;
     };
     apply(); media.addEventListener("change", apply);
     return () => media.removeEventListener("change", apply);
-  }, [settings.appearance, settings.colorTheme]);
+  }, [settings.appearance, settings.colorTheme, settings.language]);
   const setSettings = useCallback((next: DesktopSettings | ((current: DesktopSettings) => DesktopSettings)) => {
     setSettingsState((current) => {
       const value = typeof next === "function" ? next(current) : next;
@@ -946,7 +947,7 @@ export function FloatingResults({ api }: { api: PicLiteBridge }) {
     {!results.length ? <section className="floating-empty" onPointerDown={startEmptyWindowDrag}>
       <DropSurface language={settings.language} active={dragging} />
       <div className="floating-empty-footer">
-        <span><T language={settings.language} zh="拖动空白区域可移动悬浮窗" en="Drag the empty area to move this window" /></span>
+        <span><T language={settings.language} zh="拖动空白区域可移动悬浮窗" en="Drag empty area to move" /></span>
         <div>
           {clickThroughToggle}
           <FloatingCollapseButton api={api} language={settings.language} busy={collapseBusy} collapse={() => void changeCollapsed(true)} />
@@ -1118,6 +1119,7 @@ function Preferences({ api }: { api: PicLiteBridge }) {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const applyAppearance = () => {
       const resolved = settings.appearance === "system" ? (media.matches ? "dark" : "light") : settings.appearance;
+      document.documentElement.lang = settings.language === "en" ? "en" : "zh-CN";
       document.documentElement.dataset.theme = resolved;
       document.documentElement.dataset.palette = settings.colorTheme;
       document.documentElement.style.colorScheme = resolved;
@@ -1125,14 +1127,15 @@ function Preferences({ api }: { api: PicLiteBridge }) {
     applyAppearance();
     media.addEventListener("change", applyAppearance);
     return () => media.removeEventListener("change", applyAppearance);
-  }, [settings.appearance, settings.colorTheme]);
+  }, [settings.appearance, settings.colorTheme, settings.language]);
   const refreshFonts = useCallback(async () => {
     setFontStatus(tr(language, "正在读取本地字体…", "Reading local fonts…"));
     try {
       const [fonts, imported] = await Promise.all([api.listSystemFonts(), api.loadImportedFonts()]);
       setSystemFonts([...fonts, ...imported.filter(font => !font.family.startsWith("piclite-ui-")).map((font) => ({ family: font.family, path: "", faceIndex: 0 }))]);
       await Promise.all(imported.map((font) => installFontFace(font.family, font.data).catch(() => undefined)));
-      setFontStatus(tr(language, `已读取 ${new Set([...fonts.map((font) => font.family), ...imported.map((font) => font.family)]).size} 个字体`, `${new Set([...fonts.map((font) => font.family), ...imported.map((font) => font.family)]).size} fonts available`));
+      const fontCount = new Set([...fonts.map((font) => font.family), ...imported.map((font) => font.family)]).size;
+      setFontStatus(tr(language, `已读取 ${fontCount} 个字体`, `${fontCount} ${fontCount === 1 ? "font" : "fonts"} available`));
     } catch (error) {
       setFontStatus(error instanceof Error ? error.message : String(error));
     }
@@ -1401,7 +1404,7 @@ function Preferences({ api }: { api: PicLiteBridge }) {
         <SettingsRow title={<T language={language} zh="显示悬浮结果" en="Show floating results" />}><Switch label="floating" checked={settings.enableFloatingResults} onChange={(value) => patch("enableFloatingResults", value)} /></SettingsRow>
         <SettingsRow title={<T language={language} zh="允许截图 / 录屏捕获" en="Allow screenshot / recording capture" />} note={settings.allowFloatingCapture ? <T language={language} zh="悬浮窗会出现在系统截图和录屏中" en="The floating window can appear in screenshots and recordings" /> : <T language={language} zh="使用系统内容保护隐藏悬浮窗；部分第三方采集工具可能不遵守此设置" en="Hide the floating window using OS content protection; some third-party capture tools may ignore it" />}><Switch label="screen capture" checked={settings.allowFloatingCapture} onChange={(value) => patch("allowFloatingCapture", value)} /></SettingsRow>
         <SettingsRow title={<T language={language} zh="屏幕位置" en="Position on screen" />}><Select label="corner" value={settings.floatingCorner} onChange={(value) => patch("floatingCorner", value)}><option value="bottom-right">{tr(language, "右下角", "Bottom right")}</option><option value="bottom-left">{tr(language, "左下角", "Bottom left")}</option><option value="top-right">{tr(language, "右上角", "Top right")}</option><option value="top-left">{tr(language, "左上角", "Top left")}</option></Select></SettingsRow>
-        <SettingsRow title={<T language={language} zh="最多保留结果" en="Maximum results" />} note={<T language={language} zh="超过数量时自动移除最早的结果" en="The oldest result is dismissed when the limit is reached" />}><span className="number-field"><input type="number" min="1" max="20" value={settings.floatingMaxResults} onChange={(event) => patch("floatingMaxResults", Math.max(1, Math.min(20, Number(event.target.value) || 1)))} /> {tr(language, "张", "images")}</span></SettingsRow>
+        <SettingsRow title={<T language={language} zh="最多保留结果" en="Maximum results" />} note={<T language={language} zh="超过数量时自动移除最早的结果" en="The oldest result is dismissed when the limit is reached" />}><span className="number-field"><input type="number" min="1" max="20" value={settings.floatingMaxResults} onChange={(event) => patch("floatingMaxResults", Math.max(1, Math.min(20, Number(event.target.value) || 1)))} /> {tr(language, "张", settings.floatingMaxResults === 1 ? "image" : "images")}</span></SettingsRow>
         <SettingsRow title={<T language={language} zh="悬浮按钮" en="Floating actions" />} note={<T language={language} zh="已移到“悬浮按钮”页面，可配置顺序和最多 6 个功能。" en="Configure the order and up to six actions on the Action Buttons page." />}><button className="settings-button" onClick={() => setSection("zones")}><T language={language} zh="配置按钮" en="Configure actions" /></button></SettingsRow>
         <SettingsRow title={<T language={language} zh="水印文字与字体" en="Watermark text and font" />} note={fontStatus}><span className="inline-fields"><input value={settings.floatingWatermark.text} onChange={(event) => patch("floatingWatermark", { ...settings.floatingWatermark, text: event.target.value })} /><select value={settings.floatingWatermark.fontFamily} onChange={(event) => void selectWatermarkFont(event.target.value)}><option value={settings.floatingWatermark.fontFamily}>{settings.floatingWatermark.fontFamily}</option>{[...new Set(systemFonts.map((font) => font.family))].filter((font) => font !== settings.floatingWatermark.fontFamily).sort().map((font) => <option key={font} value={font}>{font}</option>)}</select><button className="settings-button" onClick={() => void refreshFonts()}>{tr(language, "读取系统字体", "Scan fonts")}</button><button className="settings-button" onClick={() => fontInputRef.current?.click()}>{tr(language, "导入字体", "Import font")}</button></span></SettingsRow>
         <SettingsRow title={<T language={language} zh="字号 / 密度 / 方向" en="Size / density / angle" />}><span className="inline-fields compact"><input title="size" type="number" min="0.5" max="30" step="0.5" value={settings.floatingWatermark.fontScale} onChange={(event) => patch("floatingWatermark", { ...settings.floatingWatermark, fontScale: Number(event.target.value) })} /><input title="density" type="number" min="1" max="100" value={settings.floatingWatermark.density} onChange={(event) => patch("floatingWatermark", { ...settings.floatingWatermark, density: Number(event.target.value) })} /><input title="rotation" type="number" min="-180" max="180" value={settings.floatingWatermark.rotation} onChange={(event) => patch("floatingWatermark", { ...settings.floatingWatermark, rotation: Number(event.target.value) })} /></span></SettingsRow>
