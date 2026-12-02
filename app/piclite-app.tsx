@@ -1,5 +1,6 @@
 "use client";
 
+import { WorkbenchFooterHint } from "./workbench-footer-hint";
 import { AnnouncementCard } from "./announcement-card";
 import { BatchPerformanceSettings } from "./batch-performance-settings";
 import { nativeExportBatches } from "./native-export-batches";
@@ -4375,7 +4376,7 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
                   {apngOutput && targetMissed && <span className="result-size-warning">{t("保留全部帧，未达到目标体积", "All frames kept; size target not met")}</span>}
                 </div>}
               </div>
-              <div className="operation-reminder" aria-live="polite">{operationHint}</div>
+              <WorkbenchFooterHint message={operationHint} />
               <div className="result-actions">
                 <IconButton label={t("仅导出当前图片", "Export selected image")} symbol="↓" disabled={!selected || exporting || processingAll} onClick={exportSelected} />
                 <button className="export-button" type="button" disabled={!items.length || exporting || processingAll}

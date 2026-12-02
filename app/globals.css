@@ -321,7 +321,7 @@ html[data-theme="dark"] .update-notice { border-color: #304039; background: rgba
 .hero-copy p { margin: 10px 0 0; color: #728078; font-size: 12px; }
 .supported-formats { position: absolute; bottom: 20px; color: #a0aba5; font-size: 8px; letter-spacing: 1.2px; font-weight: 800; }
 
-.result-strip { background: var(--surface); border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-content: center; align-items: center; gap: 5px 16px; padding: 5px 16px; }
+.result-strip { position: relative; background: var(--surface); border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-content: center; align-items: center; gap: 5px 16px; padding: 5px 16px; }
 .result-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 24px; min-width: 0; }
 .result-metrics, .result-actions { display: flex; align-items: center; }
 .result-metrics { flex-wrap: wrap; gap: 6px 12px; min-width: 0; }
@@ -336,26 +336,22 @@ html[data-theme="dark"] .update-notice { border-color: #304039; background: rgba
 .savings-pill.larger strong, .item-status.done b.larger, .log-row > b.larger { color: var(--danger); }
 .result-details { display: grid; min-width: 0; gap: 2px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; line-height: 1.4; }
 .result-size-warning { color: var(--ink); }
-/* Reserve the hint's height so hovering cannot move a footer button under the pointer. */
-.operation-reminder {
-  flex: 1 1 100px;
-  min-inline-size: 0;
-  block-size: 2.7em;
+/* Hints can use the gap between the summary and actions, without a layout slot. */
+.operation-reminder { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.operation-reminder > span {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  visibility: hidden;
+  inline-size: max-content;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 10px;
   line-height: 1.35;
-  text-align: center;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
 }
 @media (max-width: 480px) {
   .result-strip:has(.result-details) { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; }
   .result-summary:has(.result-details) { display: contents; }
   .result-summary:has(.result-details) > .result-metrics { grid-column: 1 / -1; }
-  .result-strip:has(.result-details) > .operation-reminder { grid-column: 1 / -1; grid-row: 3; }
 }
 .item-status.done b.larger { background: #f8e4e4; }
 .export-button { display: inline-flex; gap: 5px; align-items: center; justify-content: center; border: 0; min-height: 36px; padding: 0 10px; border-radius: 6px; background: var(--accent); color: var(--deep); font-size: 11px; font-weight: 750; white-space: nowrap; cursor: pointer; }

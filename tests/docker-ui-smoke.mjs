@@ -325,14 +325,36 @@ try {
   })()`);
   const liveResult = await output(encoded.url);
   const applyButton = 'button.compress-button';
-  const applyPosition = () => evaluate(`document.querySelector('${applyButton}').getBoundingClientRect().toJSON()`);
-  await evaluate(`document.querySelector('${applyButton}').scrollIntoView({block:'nearest'})`);
-  await settle();
-  const applyBeforeHover = await applyPosition();
-  await move(applyBeforeHover.x + applyBeforeHover.width / 2, applyBeforeHover.y + applyBeforeHover.height / 2);
-  await wait(`!!document.querySelector('.operation-reminder')?.textContent.trim()`);
-  await settle();
-  assert.deepEqual(await applyPosition(), applyBeforeHover, 'The batch hint must not move the button under the pointer');
+  const footerGeometry = () => evaluate(`Object.fromEntries(
+    ['.result-strip','.result-summary','.result-actions','${applyButton}'].map(
+      selector => [selector, document.querySelector(selector).getBoundingClientRect().toJSON()]
+    )
+  )`);
+  for (const [width, shouldShow] of [[1680, true], [1120, false]]) {
+    await move(2, 2);
+    await presentation('classic', 150, width);
+    await evaluate(`document.querySelector('${applyButton}').scrollIntoView({block:'nearest'})`);
+    await settle();
+    const before = await footerGeometry();
+    await evaluate(`document.querySelector('.operation-reminder').style.display = 'none'`);
+    assert.deepEqual(await footerGeometry(), before, 'The empty hint must not reserve space in the footer');
+    await evaluate(`document.querySelector('.operation-reminder').style.removeProperty('display')`);
+    const button = before[applyButton];
+    await move(button.x + button.width / 2, button.y + button.height / 2);
+    await wait(`!!document.querySelector('.operation-reminder > span')?.textContent.trim()`);
+    await settle();
+    const hint = await evaluate(`(() => {
+      const element = document.querySelector('.operation-reminder > span');
+      const box = element.getBoundingClientRect();
+      return { visible: getComputedStyle(element).visibility === 'visible', left: box.left, right: box.right };
+    })()`);
+    assert.equal(hint.visible, shouldShow, `Show the whole hint only when it fits at ${width}px`);
+    if (shouldShow) {
+      assert.ok(hint.left >= before['.result-summary'].right && hint.right <= before['.result-actions'].left,
+        'The hint stays inside the existing gap');
+    }
+    assert.deepEqual(await footerGeometry(), before, 'Hover must not move either control or resize the footer');
+  }
   await click(applyButton);
   const reprocessed = await output(liveResult.url);
   report.outputs.push(liveResult, reprocessed);
