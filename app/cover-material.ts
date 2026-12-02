@@ -14,11 +14,14 @@ export function bindCoverMaterial(frame: HTMLIFrameElement, source = document.do
   style.textContent = coverCss;
   target.head.appendChild(style);
   const tokens = ["--ink", "--paper", "--deep", "--surface", "--line"];
-  const attributes = ["data-theme", "data-palette", "data-platform"];
+  // Changing iframe srcdoc would discard the in-progress image and crop.
+  const attributes = ["data-theme", "data-palette", "data-platform", "lang"];
   const sync = () => {
     for (const attribute of attributes) {
       const value = source.getAttribute(attribute);
-      if (value === null) root.removeAttribute(attribute); else root.setAttribute(attribute, value);
+      if (value !== root.getAttribute(attribute)) {
+        if (value === null) root.removeAttribute(attribute); else root.setAttribute(attribute, value);
+      }
     }
     const computed = getComputedStyle(source);
     for (const token of tokens) root.style.setProperty(token, computed.getPropertyValue(token));

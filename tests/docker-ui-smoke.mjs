@@ -314,7 +314,7 @@ try {
   report.outputs.push({source,...encoded});
   const queueCount = await evaluate(`document.querySelectorAll('.queue-item').length`);
   await importImage('docker-smoke-renamed.png');
-  await wait(`document.querySelector('.toast')?.textContent.includes('duplicate images')`);
+  await wait(`document.querySelector('.toast')?.textContent.includes('skipped 1 duplicate')`);
   assert.equal(await evaluate(`document.querySelectorAll('.queue-item').length`), queueCount, 'Importing identical bytes twice keeps one queue item');
   await typography('image');
   await presentation('classic',150,1120);
@@ -461,6 +461,45 @@ try {
   assert.equal(report.cover.type,'image/png');
   assert.ok(report.cover.partial>40 && report.cover.boundaryPixels>40 && report.cover.meanEdgeError<.04 && report.cover.maxError<.12,JSON.stringify(report.cover));
   console.log('PASS actual container rounded cover export',report.cover);
+  await evaluate(`(async () => {
+    const frame = document.querySelector('.banner-page iframe');
+    const doc = frame.contentDocument;
+    window.coverDocumentBeforeLanguageChange = doc;
+    const canvas = doc.createElement('canvas');
+    canvas.width = canvas.height = 64;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#b81237';
+    context.fillRect(0, 0, 64, 64);
+    const input = doc.getElementById('fileInput');
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([await new Promise(resolve => canvas.toBlob(resolve))], 'subject.png', { type: 'image/png' }));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await wait(`document.querySelector('.banner-page iframe').contentDocument.getElementById('editorWrap').style.display === 'block'`);
+  const coverState = () => evaluate(`(() => {
+    const doc = document.querySelector('.banner-page iframe').contentDocument;
+    return {
+      sameDocument: doc === window.coverDocumentBeforeLanguageChange,
+      subject: doc.getElementById('fileInput').files[0]?.name,
+      crop: doc.getElementById('editorCanvas').toDataURL(),
+      pixels: doc.getElementById('mainCanvas').toDataURL(),
+    };
+  })()`);
+  const beforeLanguageChange = await coverState();
+  const coverLabel = (lang, button) => `(() => {
+    const doc = document.querySelector('.banner-page iframe').contentDocument;
+    return doc.documentElement.lang === ${JSON.stringify(lang)}
+      && doc.getElementById('downloadBtn').textContent.trim() === ${JSON.stringify(button)};
+  })()`;
+  await wait(coverLabel('en', 'Export'));
+  for (const [lang, label] of [['zh-CN', '导出图片'], ['en', 'Export']]) {
+    await click('.language-entry-button');
+    await wait(coverLabel(lang, label));
+    assert.deepEqual(await coverState(), beforeLanguageChange, 'Language changes preserve the cover image, crop and canvas pixels');
+  }
+  console.log('PASS cover language switch preserves the current cover and localizes controls');
+
   report.status='passed';
   console.log('PASS Docker UI smoke:',JSON.stringify({geometryCases:report.geometry.length,sourceBytes:source.bytes,outputBytes:encoded.bytes,download:report.download,chrome:report.chrome}));
 } catch (error) {

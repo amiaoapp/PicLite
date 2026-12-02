@@ -328,96 +328,108 @@ input[type=checkbox] {accent-color: var(--accent); width:14px; height:14px; curs
 
   <script>
   (function(){
-    const isEn = document.documentElement.lang === 'en';
-    const tr = (zh, en) => isEn ? en : zh;
-    if (isEn) {
-      document.title = 'PicLite Cover Maker';
-      const textMap = {
-        '封面制作': 'Cover maker',
-        '组合背景、图片与文字，实时预览': 'Combine background, image and text with live preview',
-        '格式': 'Format',
-        '质量': 'Quality',
-        '复制图片': 'Copy image',
-        '导出图片': 'Export',
-        '图层设置': 'Layers',
-        '从底板到文字，逐层调整': 'Adjust layers from canvas to text',
-        '封面参数自动保存，供悬浮窗“自动封面”使用': 'Settings save automatically for Floating Auto cover',
-        '工程预设': 'Project preset',
-        '导入': 'Import',
-        '保存预设': 'Save preset',
-        '背景与画布': 'Background & canvas',
-        '设置尺寸、底色与背景图片': 'Set size, fill colour and background image',
-        '画布宽高': 'Canvas size',
-        '背景填充': 'Background',
-        '透明': 'Transparent',
-        '点击或拖入图片 (自动铺满底板)': 'Click or drop image (fills canvas)',
-        '移除图片': 'Remove image',
-        '底板留白': 'Padding',
-        '边框/圆角': 'Border',
-        '无框': 'None',
-        '实线': 'Solid',
-        '虚线': 'Dashed',
-        '发光/阴影': 'Shadow',
-        '主体图片': 'Subject image',
-        '导入素材，调整裁切与外观': 'Import artwork, crop and style it',
-        '拖拽/粘贴图源素材': 'Drop or paste source image',
-        '内部裁切定位区': 'Inner crop preview',
-        '拖拽调整裁切位置，滚轮精细缩放': 'Drag to reposition crop; scroll to zoom',
-        '重置内部图': 'Reset crop',
-        '在预览画布中拖拽图片可调整位置': 'Drag the image on the preview canvas to move it',
-        '整体大小': 'Size',
-        '内部缩放': 'Zoom',
-        '外框/圆角': 'Border',
-        '发光阴影': 'Shadow',
-        '文字图层': 'Text layer',
-        '添加标题，设置字体与文字底板': 'Add a title, font and badge background',
-        '文字内容': 'Text',
-        '字体族': 'Font',
-        '系统默认': 'System default',
-        '微软雅黑': 'Microsoft YaHei',
-        '苹方': 'PingFang SC',
-        '黑体': 'SimHei',
-        '读取本地': 'Local fonts',
-        '文字大小': 'Text size',
-        '字体角度': 'Angle',
-        '开启文字阴影': 'Text shadow',
-        '底色填充': 'Badge fill',
-        '开启': 'Enable',
-        '底板边框': 'Badge border',
-        '底板发光': 'Badge glow',
-        '实时预览': 'Live preview',
-        '切换为深色': 'Switch to dark',
-        '还原': 'Reset',
-        '拖拽图片或文字调整位置。预览比例不影响导出尺寸。': 'Drag image or text to reposition. Preview zoom does not affect export size.',
-      };
-      const attrMap = {
-        '粗细': 'Width',
-        '圆角': 'Corner radius',
-        '模糊': 'Blur',
-        '模糊度': 'Blur',
-        '整体宽高 px': 'Size (px)',
-        '缩放比 %': 'Zoom (%)',
-        '留空不显示 (可拖拽)': 'Leave blank to hide (draggable)',
-        '字号': 'Font size',
-        '旋转角度': 'Rotation angle',
-        '透明度 %': 'Opacity (%)',
-        '切换主题': 'Toggle theme',
-        '重置视图比例': 'Reset preview zoom',
-      };
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) {
-        const trimmed = node.nodeValue.trim();
-        if (trimmed && textMap[trimmed]) {
-          node.nodeValue = node.nodeValue.replace(trimmed, textMap[trimmed]);
+    const root = document.documentElement;
+    const tr = (zh, en) => root.lang === 'en' ? en : zh;
+    const originalTitle = document.title;
+    const textMap = {
+      '封面制作': 'Cover maker',
+      '组合背景、图片与文字，实时预览': 'Combine background, image and text with live preview',
+      '格式': 'Format',
+      '质量': 'Quality',
+      '复制图片': 'Copy image',
+      '导出图片': 'Export',
+      '图层设置': 'Layers',
+      '从底板到文字，逐层调整': 'Adjust layers from canvas to text',
+      '封面参数自动保存，供悬浮窗“自动封面”使用': 'Settings save automatically for Floating Auto cover',
+      '工程预设': 'Project preset',
+      '导入': 'Import',
+      '保存预设': 'Save preset',
+      '背景与画布': 'Background & canvas',
+      '设置尺寸、底色与背景图片': 'Set size, fill colour and background image',
+      '画布宽高': 'Canvas size',
+      '背景填充': 'Background',
+      '透明': 'Transparent',
+      '点击或拖入图片 (自动铺满底板)': 'Click or drop image (fills canvas)',
+      '移除图片': 'Remove image',
+      '底板留白': 'Padding',
+      '边框/圆角': 'Border',
+      '无框': 'None',
+      '实线': 'Solid',
+      '虚线': 'Dashed',
+      '发光/阴影': 'Shadow',
+      '主体图片': 'Subject image',
+      '导入素材，调整裁切与外观': 'Import artwork, crop and style it',
+      '拖拽/粘贴图源素材': 'Drop or paste source image',
+      '内部裁切定位区': 'Inner crop preview',
+      '拖拽调整裁切位置，滚轮精细缩放': 'Drag to reposition crop; scroll to zoom',
+      '重置内部图': 'Reset crop',
+      '在预览画布中拖拽图片可调整位置': 'Drag the image on the preview canvas to move it',
+      '整体大小': 'Size',
+      '内部缩放': 'Zoom',
+      '外框/圆角': 'Border',
+      '发光阴影': 'Shadow',
+      '文字图层': 'Text layer',
+      '添加标题，设置字体与文字底板': 'Add a title, font and badge background',
+      '文字内容': 'Text',
+      '字体族': 'Font',
+      '系统默认': 'System default',
+      '微软雅黑': 'Microsoft YaHei',
+      '苹方': 'PingFang SC',
+      '黑体': 'SimHei',
+      '读取本地': 'Local fonts',
+      '文字大小': 'Text size',
+      '字体角度': 'Angle',
+      '开启文字阴影': 'Text shadow',
+      '底色填充': 'Badge fill',
+      '开启': 'Enable',
+      '底板边框': 'Badge border',
+      '底板发光': 'Badge glow',
+      '实时预览': 'Live preview',
+      '切换为深色': 'Switch to dark',
+      '还原': 'Reset',
+      '拖拽图片或文字调整位置。预览比例不影响导出尺寸。': 'Drag image or text to reposition. Preview zoom does not affect export size.',
+    };
+    const attrMap = {
+      '粗细': 'Width',
+      '圆角': 'Corner radius',
+      '模糊': 'Blur',
+      '模糊度': 'Blur',
+      '整体宽高 px': 'Size (px)',
+      '缩放比 %': 'Zoom (%)',
+      '留空不显示 (可拖拽)': 'Leave blank to hide (draggable)',
+      '字号': 'Font size',
+      '旋转角度': 'Rotation angle',
+      '透明度 %': 'Opacity (%)',
+      '切换主题': 'Toggle theme',
+      '重置视图比例': 'Reset preview zoom',
+    };
+    // Record the original labels once so changing language never reloads the
+    // iframe, touches user input, or resets the current canvas and crop.
+    const translations = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.parentElement?.closest('script, style, textarea, #themeLabel')) continue;
+      const original = node.nodeValue;
+      const key = original.trim();
+      if (!Object.hasOwn(textMap, key)) continue;
+      const english = original.replace(key, textMap[key]);
+      translations.push(() => {
+        if (node.nodeValue === original || node.nodeValue === english) node.nodeValue = tr(original, english);
+      });
+    }
+    document.querySelectorAll('[title],[placeholder],[aria-label]').forEach(el => {
+      for (const attr of ['title', 'placeholder', 'aria-label']) {
+        const original = el.getAttribute(attr);
+        if (Object.hasOwn(attrMap, original)) {
+          translations.push(() => el.setAttribute(attr, tr(original, attrMap[original])));
         }
       }
-      document.querySelectorAll('[title],[placeholder],[aria-label]').forEach(el => {
-        for (const attr of ['title', 'placeholder', 'aria-label']) {
-          const val = el.getAttribute(attr);
-          if (val && attrMap[val]) el.setAttribute(attr, attrMap[val]);
-        }
-      });
+    });
+    function translateInterface() {
+      document.title = tr(originalTitle, 'PicLite Cover Maker');
+      translations.forEach(translate => translate());
+      updateThemeLabel();
     }
 
     // === 需要保存状态的完整 ID 列表 ===
@@ -478,19 +490,26 @@ input[type=checkbox] {accent-color: var(--accent); width:14px; height:14px; curs
     const storedTheme = localStorage.getItem('img2banner-theme');
     const initialTheme = storedTheme || 'light';
 
+    function updateThemeLabel() {
+      themeLabel.textContent = root.dataset.theme === 'dark'
+        ? tr('切换为浅色', 'Switch to light')
+        : tr('切换为深色', 'Switch to dark');
+    }
+
     function applyTheme(name, save=true){
       if(name === 'dark') {
           document.documentElement.setAttribute('data-theme','dark');
           iconMoon.style.display = 'none'; iconSun.style.display = 'block';
-          themeLabel.textContent = tr('切换为浅色', 'Switch to light');
       } else {
           document.documentElement.removeAttribute('data-theme');
           iconMoon.style.display = 'block'; iconSun.style.display = 'none';
-          themeLabel.textContent = tr('切换为深色', 'Switch to dark');
       }
+      updateThemeLabel();
       if(save) localStorage.setItem('img2banner-theme', name);
     }
     applyTheme(initialTheme, false);
+    translateInterface();
+    new MutationObserver(translateInterface).observe(root, { attributes: true, attributeFilter: ['lang'] });
     if(themeToggle){
       themeToggle.addEventListener('click', ()=>{
         const current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';

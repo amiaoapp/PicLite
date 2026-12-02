@@ -1,6 +1,6 @@
 {
   "name": "piclite",
-  "version": "2.2.6",
+  "version": "2.2.7",
   "releaseDate": "2026-12-02",
   "description": "本地优先、可自托管的跨平台图片与 GIF 压缩工作台",
   "author": {
