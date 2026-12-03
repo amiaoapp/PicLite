@@ -18,6 +18,7 @@ mod apng;
 mod png_candidate;
 mod native_material;
 mod system_memory;
+mod video;
 
 use std::{
     borrow::Cow,
@@ -28,7 +29,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc, Mutex,
     },
     thread,
@@ -123,6 +124,13 @@ struct DesktopState {
     floating_collapsed: AtomicBool,
     floating_expanded_geometry: Mutex<Option<floating_collapse::ExpandedGeometry>>,
     dropzone_positioned: AtomicBool,
+    video_jobs: Arc<video::VideoJobRegistry>,
+    video_watch_lock: Arc<Mutex<()>>,
+    watcher_generation: Arc<AtomicU64>,
+    video_preset: Mutex<video::VideoPresetConfig>,
+    clipboard_video_enabled: AtomicBool,
+    clipboard_video_max_mb: AtomicU32,
+    custom_ffmpeg_path: Mutex<Option<String>>,
 }
 
 impl Default for DesktopState {
@@ -152,8 +160,19 @@ impl Default for DesktopState {
             floating_collapsed: AtomicBool::new(false),
             floating_expanded_geometry: Mutex::new(None),
             dropzone_positioned: AtomicBool::new(false),
+            video_jobs: Arc::new(video::VideoJobRegistry::default()),
+            video_watch_lock: Arc::new(Mutex::new(())),
+            watcher_generation: Arc::new(AtomicU64::new(0)),
+            video_preset: Mutex::new(video::VideoPresetConfig::default()),
+            clipboard_video_enabled: AtomicBool::new(false),
+            clipboard_video_max_mb: AtomicU32::new(default_clipboard_video_max_mb()),
+            custom_ffmpeg_path: Mutex::new(None),
         }
     }
+}
+
+fn default_clipboard_video_max_mb() -> u32 {
+    200
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,6 +182,14 @@ struct NativeDesktopPreferences {
     #[serde(default = "default_true")]
     show_in_taskbar_dock: bool,
     clipboard_watcher_enabled: bool,
+    #[serde(default)]
+    clipboard_video_enabled: bool,
+    #[serde(default = "default_clipboard_video_max_mb")]
+    clipboard_video_max_mb: u32,
+    #[serde(default)]
+    custom_ffmpeg_path: Option<String>,
+    #[serde(default)]
+    video_preset: Option<video::VideoPresetConfig>,
     #[serde(flatten)]
     clipboard_source_policy: clipboard_source::SourcePolicy,
 }
@@ -409,6 +436,10 @@ struct WatcherSettings {
     prevent_larger: bool,
     #[serde(default)]
     target_size_kb: u32,
+    #[serde(default)]
+    include_videos: bool,
+    #[serde(default)]
+    video_format: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -450,6 +481,13 @@ struct NativeImageEntry {
     animated: bool,
     thumbnail_type: String,
     thumbnail_data: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaFolderSelection {
+    images: Vec<NativeImageEntry>,
+    video_paths: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -611,12 +649,12 @@ fn is_image(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Collect supported images from a folder tree without following symlinked
-/// directories. Sorting keeps the queue stable across platforms and makes a
-/// folder import predictable for the user.
-fn collect_image_paths(root: &Path) -> Vec<PathBuf> {
+/// Collect supported images (and optionally videos) from a folder tree without
+/// following symlinked directories. Sorting keeps the queue stable across
+/// platforms and makes a folder import predictable for the user.
+fn collect_media_paths(root: &Path, include_videos: bool) -> Vec<PathBuf> {
     let mut folders = vec![root.to_path_buf()];
-    let mut images = Vec::new();
+    let mut media = Vec::new();
     while let Some(folder) = folders.pop() {
         let Ok(entries) = fs::read_dir(folder) else {
             continue;
@@ -628,17 +666,24 @@ fn collect_image_paths(root: &Path) -> Vec<PathBuf> {
             let path = entry.path();
             if file_type.is_dir() {
                 folders.push(path);
-            } else if file_type.is_file() && is_image(&path) {
-                images.push(path);
+            } else if file_type.is_file()
+                && !video::is_internal_temp_file(&path)
+                && (is_image(&path) || (include_videos && video::is_video_path(&path)))
+            {
+                media.push(path);
             }
         }
     }
-    images.sort_by(|left, right| {
+    media.sort_by(|left, right| {
         left.to_string_lossy()
             .to_lowercase()
             .cmp(&right.to_string_lossy().to_lowercase())
     });
-    images
+    media
+}
+
+fn collect_image_paths(root: &Path) -> Vec<PathBuf> {
+    collect_media_paths(root, false)
 }
 
 fn collect_initial_watch_paths(source_root: &Path, rule: &WatcherSettings) -> Vec<PathBuf> {
@@ -649,7 +694,7 @@ fn collect_initial_watch_paths(source_root: &Path, rule: &WatcherSettings) -> Ve
     } else {
         Some(PathBuf::from(&rule.output_folder))
     };
-    collect_image_paths(source_root)
+    collect_media_paths(source_root, rule.include_videos)
         .into_iter()
         .filter(|path| {
             !registered_output(path)
@@ -1103,6 +1148,8 @@ fn write_converted_without_overwrite(
         strip_metadata: true,
         prevent_larger: false,
         target_size_kb: 0,
+        include_videos: false,
+        video_format: None,
     };
     let converted = optimize_image_data(original, source_extension, &settings)?;
     let mut output = OpenOptions::new()
@@ -3155,6 +3202,8 @@ fn quick_settings(value: &QuickCompressSettings) -> WatcherSettings {
         strip_metadata: value.strip_metadata,
         prevent_larger: value.prevent_larger,
         target_size_kb: value.target_size_kb,
+        include_videos: false,
+        video_format: None,
     }
 }
 
@@ -3594,6 +3643,25 @@ async fn update_desktop_preferences(
     state
         .clipboard_monitor_enabled
         .store(preferences.clipboard_watcher_enabled, Ordering::Relaxed);
+    state
+        .clipboard_video_enabled
+        .store(preferences.clipboard_video_enabled, Ordering::Relaxed);
+    state
+        .clipboard_video_max_mb
+        .store(preferences.clipboard_video_max_mb, Ordering::Relaxed);
+    *state
+        .custom_ffmpeg_path
+        .lock()
+        .map_err(|_| "FFmpeg 路径配置不可用")? = preferences
+        .custom_ffmpeg_path
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(video_preset) = preferences.video_preset {
+        *state
+            .video_preset
+            .lock()
+            .map_err(|_| "视频预设配置不可用")? = video_preset;
+    }
     *state.clipboard_source_policy.lock().map_err(|_| "剪贴板来源设置不可用")? = preferences.clipboard_source_policy;
     if let Some(window) = app.get_webview_window("main") {
         window
@@ -3762,7 +3830,15 @@ fn record_optimised_output(directory: &Path, output: &Path) -> Result<(), String
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    let canonical = fs::canonicalize(output).unwrap_or_else(|_| output.to_path_buf());
+    let canonical = fs::canonicalize(output).unwrap_or_else(|_| {
+        if let (Some(parent), Some(file_name)) = (output.parent(), output.file_name()) {
+            fs::canonicalize(parent)
+                .map(|dir| dir.join(file_name))
+                .unwrap_or_else(|_| output.to_path_buf())
+        } else {
+            output.to_path_buf()
+        }
+    });
     let manifest = directory.join(".piclite-generated.txt");
     let existing = fs::read_to_string(&manifest).unwrap_or_default();
     if existing.lines().any(|line| Path::new(line) == canonical) {
@@ -3820,11 +3896,11 @@ async fn submit_corner_drop(
         .into_iter()
         .filter(|path| {
             let path = Path::new(path);
-            path.is_file() && is_image(path)
+            path.is_file() && (is_image(path) || video::is_video_path(path))
         })
         .collect::<Vec<_>>();
     if valid.is_empty() {
-        return Err("拖放内容中没有支持的图片".to_string());
+        return Err("拖放内容中没有支持的图片或视频".to_string());
     }
     *state
         .pending_corner_drop
@@ -4053,8 +4129,16 @@ fn process_watched_file(
     path: PathBuf,
     settings: WatcherSettings,
     processing: Arc<Mutex<HashSet<PathBuf>>>,
+    watcher_generation: u64,
 ) {
     let canonical = fs::canonicalize(&path).unwrap_or(path.clone());
+    if video::is_internal_temp_file(&canonical) {
+        return;
+    }
+    let state = app.state::<DesktopState>();
+    if state.watcher_generation.load(Ordering::SeqCst) != watcher_generation {
+        return;
+    }
     {
         let mut active = processing
             .lock()
@@ -4063,15 +4147,24 @@ fn process_watched_file(
             return;
         }
     }
+    let is_video = video::is_video_path(&canonical);
     let result = (|| -> Result<Option<(PathBuf, u64, u64)>, String> {
-        // Wait for the producer to finish copying rather than decoding a partial image.
+        // Wait for the producer to finish copying/recording rather than decoding a partial file.
         let mut stable = 0;
         let mut previous = None;
-        for _ in 0..40 {
+        let max_attempts = if is_video { 120 } else { 40 };
+        for _ in 0..max_attempts {
+            if state.watcher_generation.load(Ordering::SeqCst) != watcher_generation {
+                return Ok(None);
+            }
             thread::sleep(Duration::from_millis(250));
+            if state.watcher_generation.load(Ordering::SeqCst) != watcher_generation {
+                return Ok(None);
+            }
             let metadata = fs::metadata(&canonical).map_err(|e| e.to_string())?;
+            let readable = !is_video || fs::File::open(&canonical).is_ok();
             let signature = (metadata.len(), metadata.modified().ok());
-            if previous == Some(signature) && metadata.len() > 0 {
+            if readable && previous == Some(signature) && metadata.len() > 0 {
                 stable += 1;
             } else {
                 stable = 0;
@@ -4082,7 +4175,136 @@ fn process_watched_file(
             }
         }
         if stable < 3 {
-            return Err("图片仍在写入，请完成复制后重试".to_string());
+            return Err(if is_video {
+                "视频仍在写入，请完成复制或录制后重试".to_string()
+            } else {
+                "图片仍在写入，请完成复制后重试".to_string()
+            });
+        }
+        if state.watcher_generation.load(Ordering::SeqCst) != watcher_generation {
+            return Ok(None);
+        }
+        if is_video {
+            if !settings.include_videos || registered_output(&canonical) {
+                return Ok(None);
+            }
+            let video_lock = state.video_watch_lock.clone();
+            let _video_guard = video_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.watcher_generation.load(Ordering::SeqCst) != watcher_generation
+                || registered_output(&canonical)
+            {
+                return Ok(None);
+            }
+            let custom_ffmpeg_path = state
+                .custom_ffmpeg_path
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone());
+            let preset = state
+                .video_preset
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default();
+            let video_mode = match preset.mode.trim().to_ascii_lowercase().as_str() {
+                "lossless" => "lossless",
+                "smaller" | "small" => "smaller",
+                "manual" => "manual",
+                _ => "balanced",
+            };
+            let video_format = match settings.video_format.as_deref() {
+                Some("mp4" | "webm" | "gif" | "keep") => {
+                    settings.video_format.clone().unwrap_or_else(|| "keep".to_string())
+                }
+                _ => match preset.format.trim().to_ascii_lowercase().as_str() {
+                    "mp4" | "webm" | "gif" | "keep" => preset.format.trim().to_ascii_lowercase(),
+                    _ => "keep".to_string(),
+                },
+            };
+            let (export_mode, fixed_folder) = if settings.output_folder == "@same-folder" {
+                ("same-folder".to_string(), None)
+            } else {
+                let dir = if settings.output_folder.is_empty() {
+                    PathBuf::from(&settings.input_folder).join("PicLite")
+                } else {
+                    PathBuf::from(&settings.output_folder)
+                };
+                ("fixed-folder".to_string(), Some(dir.to_string_lossy().to_string()))
+            };
+            let suffix = if settings.output_suffix.trim().is_empty() {
+                "-piclite".to_string()
+            } else {
+                settings.output_suffix.trim().to_string()
+            };
+            let request = video::VideoCompressRequest {
+                job_id: format!("watch-video-{}-{}", now_ms(), std::process::id()),
+                source_path: canonical.to_string_lossy().to_string(),
+                mode: video_mode.to_string(),
+                format: video_format,
+                quality: preset.quality.clamp(1, 100),
+                target_size_mb: if preset.target_size_mb.is_finite() && preset.target_size_mb > 0.0
+                {
+                    preset.target_size_mb
+                } else {
+                    0.0
+                },
+                max_width: preset.max_width,
+                max_height: preset.max_height,
+                scale: if preset.scale.is_finite() && preset.scale > 0.0 {
+                    preset.scale.clamp(1.0, 100.0)
+                } else {
+                    100.0
+                },
+                max_fps: if preset.max_fps.is_finite() && preset.max_fps > 0.0 {
+                    preset.max_fps
+                } else {
+                    0.0
+                },
+                audio_mode: match preset.audio_mode.trim().to_ascii_lowercase().as_str() {
+                    "keep" | "compress" | "mute" => preset.audio_mode.trim().to_ascii_lowercase(),
+                    _ => "compress".to_string(),
+                },
+                strip_metadata: preset.strip_metadata,
+                hardware_accel: preset.hardware_accel,
+                prevent_larger: preset.prevent_larger,
+                export_mode,
+                export_suffix: Some(suffix),
+                fixed_folder,
+                custom_ffmpeg_path,
+            };
+            let app_data = app_data_directory(&app);
+            let cache_dir = video_cache_directory(&app);
+            let app_for_progress = app.clone();
+            let compressed = video::compress_video_with_options(
+                request,
+                move |progress| {
+                    let _ = app_for_progress.emit("video:progress", progress);
+                },
+                state.video_jobs.clone(),
+                app_data.as_deref(),
+                cache_dir.as_deref(),
+                false,
+                |final_path| {
+                    if let Some(parent) = final_path.parent() {
+                        let _ = record_optimised_output(parent, final_path);
+                    }
+                },
+            )?;
+            if compressed.cancelled
+                || state.watcher_generation.load(Ordering::SeqCst) != watcher_generation
+            {
+                return Ok(None);
+            }
+            let Some(output_str) = compressed.output else {
+                return Ok(None);
+            };
+            let output_path = PathBuf::from(&output_str);
+            return Ok(Some((
+                output_path,
+                compressed.original_bytes,
+                compressed.output_bytes,
+            )));
         }
         if registered_output(&canonical) || !watched_file_needs_processing(&canonical, &settings)? {
             return Ok(None);
@@ -4124,19 +4346,32 @@ fn process_watched_file(
         Ok(None) => {}
         Ok(Some((output_path, original_bytes, output_bytes))) => {
             if settings.notify_on_complete {
+                let watched_is_video = video::is_video_path(&canonical);
+                let size_summary = if watched_is_video && original_bytes >= 1024 * 1024 {
+                    format!(
+                        "{:.1} MB → {:.1} MB",
+                        original_bytes as f64 / (1024.0 * 1024.0),
+                        output_bytes as f64 / (1024.0 * 1024.0)
+                    )
+                } else {
+                    format!("{} KB → {} KB", original_bytes / 1024, output_bytes / 1024)
+                };
                 let _ = app
                     .notification()
                     .builder()
-                    .title("PicLite · 图片处理完成")
+                    .title(if watched_is_video {
+                        "PicLite · 视频处理完成"
+                    } else {
+                        "PicLite · 图片处理完成"
+                    })
                     .body(format!(
-                        "{} → {} · {} KB → {} KB",
+                        "{} → {} · {}",
                         canonical.file_name().unwrap_or_default().to_string_lossy(),
                         output_path
                             .file_name()
                             .unwrap_or_default()
                             .to_string_lossy(),
-                        original_bytes / 1024,
-                        output_bytes / 1024
+                        size_summary
                     ))
                     .show();
             }
@@ -4280,6 +4515,294 @@ async fn select_images(
         });
     }
     Ok(images)
+}
+
+fn app_data_directory(app: &AppHandle) -> Option<PathBuf> {
+    portable_directory().or_else(|| app.path().app_data_dir().ok())
+}
+
+fn video_cache_directory(app: &AppHandle) -> Option<PathBuf> {
+    portable_directory()
+        .or_else(|| app.path().app_cache_dir().ok())
+        .map(|dir| dir.join("video-cache"))
+}
+
+fn resolve_custom_ffmpeg_override(
+    override_path: Option<String>,
+    state: &DesktopState,
+) -> Option<String> {
+    match override_path {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => state
+            .custom_ffmpeg_path
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone()),
+    }
+}
+
+#[tauri::command]
+async fn get_ffmpeg_status(
+    custom_path: Option<String>,
+    force_refresh: Option<bool>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<video::FfmpegStatus, String> {
+    let effective_custom = resolve_custom_ffmpeg_override(custom_path, &state);
+    let app_data = app_data_directory(&app);
+    let refresh = force_refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        if refresh {
+            video::clear_encoder_probe_cache();
+        }
+        video::get_ffmpeg_status(effective_custom.as_deref(), app_data.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn probe_video(
+    path: String,
+    custom_ffmpeg_path: Option<String>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<video::VideoProbeResult, String> {
+    let effective_custom = resolve_custom_ffmpeg_override(custom_ffmpeg_path, &state);
+    let app_data = app_data_directory(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        video::probe_video_with_app_data(
+            Path::new(&path),
+            effective_custom.as_deref(),
+            app_data.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn compress_video(
+    mut request: video::VideoCompressRequest,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<video::VideoCompressResult, String> {
+    request.custom_ffmpeg_path =
+        resolve_custom_ffmpeg_override(request.custom_ffmpeg_path.take(), &state);
+    let export_mode = request.export_mode.clone();
+    let registry = state.video_jobs.clone();
+    let app_data = app_data_directory(&app);
+    let cache_dir = video_cache_directory(&app);
+    let app_for_progress = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let should_register_output =
+            matches!(export_mode.as_str(), "same-folder" | "fixed-folder");
+        video::compress_video_with_options(
+            request,
+            move |progress| {
+                let _ = app_for_progress.emit("video:progress", progress);
+            },
+            registry,
+            app_data.as_deref(),
+            cache_dir.as_deref(),
+            true,
+            |final_path| {
+                if should_register_output {
+                    if let Some(parent) = final_path.parent() {
+                        let _ = record_optimised_output(parent, final_path);
+                    }
+                }
+            },
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn cancel_video_job(
+    job_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<bool, String> {
+    Ok(state.video_jobs.cancel(&job_id))
+}
+
+#[tauri::command]
+async fn export_cached_video(
+    app: AppHandle,
+    request: video::ExportCachedVideoRequest,
+) -> Result<String, String> {
+    let cache_dir = video_cache_directory(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let export_mode = request.export_mode.trim().to_ascii_lowercase();
+        let should_register_output =
+            matches!(export_mode.as_str(), "same-folder" | "fixed-folder");
+        video::export_cached_video_with_hook(&request, cache_dir.as_deref(), |final_path| {
+            if should_register_output {
+                if let Some(parent) = final_path.parent() {
+                    let _ = record_optimised_output(parent, final_path);
+                }
+            }
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn delete_cached_video(app: AppHandle, path: String) -> Result<bool, String> {
+    let cache_dir = video_cache_directory(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(video::delete_cached_video(
+            Path::new(&path),
+            cache_dir.as_deref(),
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn select_videos(
+    app: AppHandle,
+    custom_ffmpeg_path: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<Vec<video::VideoProbeResult>, String> {
+    let Some(files) = app
+        .dialog()
+        .file()
+        .add_filter("视频 / Videos", video::VIDEO_EXTENSIONS)
+        .blocking_pick_files()
+    else {
+        return Ok(Vec::new());
+    };
+    let effective_custom = resolve_custom_ffmpeg_override(custom_ffmpeg_path, &state);
+    let app_data = app_data_directory(&app);
+    let paths: Vec<PathBuf> = files
+        .into_iter()
+        .filter_map(|selected| selected.into_path().ok())
+        .filter(|path| video::is_video_path(path))
+        .collect();
+    let app_for_progress = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let total = paths.len();
+        let mut results = Vec::with_capacity(total);
+        let mut first_error: Option<String> = None;
+        for (index, path) in paths.into_iter().enumerate() {
+            match video::probe_video_with_app_data(
+                &path,
+                effective_custom.as_deref(),
+                app_data.as_deref(),
+            ) {
+                Ok(probe) => results.push(probe),
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+            emit_image_import_progress(&app_for_progress, index + 1, total);
+        }
+        if results.is_empty() {
+            if let Some(error) = first_error {
+                return Err(error);
+            }
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn select_media_paths(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<Vec<String>, String> {
+    let mut extensions: Vec<&str> =
+        Vec::with_capacity(IMAGE_EXTENSIONS.len() + video::VIDEO_EXTENSIONS.len());
+    extensions.extend_from_slice(IMAGE_EXTENSIONS);
+    for ext in video::VIDEO_EXTENSIONS {
+        if !extensions
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(ext))
+        {
+            extensions.push(ext);
+        }
+    }
+    let Some(files) = app
+        .dialog()
+        .file()
+        .add_filter("图片与视频 / Images & Videos", &extensions)
+        .blocking_pick_files()
+    else {
+        return Ok(Vec::new());
+    };
+    let mut paths = Vec::with_capacity(files.len());
+    for selected in files {
+        let Ok(path) = selected.into_path() else {
+            continue;
+        };
+        let is_img = is_image(&path);
+        let is_vid = video::is_video_path(&path);
+        if !is_img && !is_vid {
+            continue;
+        }
+        let canonical = fs::canonicalize(&path).unwrap_or(path);
+        if is_img {
+            state
+                .source_files
+                .lock()
+                .map_err(|_| "文件授权状态不可用".to_string())?
+                .insert(canonical.clone());
+        }
+        paths.push(user_facing_path(&canonical));
+    }
+    Ok(paths)
+}
+
+#[tauri::command]
+async fn select_media_folder(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<MediaFolderSelection, String> {
+    let Some(selected) = app.dialog().file().blocking_pick_folder() else {
+        return Ok(MediaFolderSelection {
+            images: Vec::new(),
+            video_paths: Vec::new(),
+        });
+    };
+    let folder = selected.into_path().map_err(|error| error.to_string())?;
+    let folder = fs::canonicalize(&folder).unwrap_or(folder);
+    let all_media = collect_media_paths(&folder, true);
+    let mut image_paths = Vec::new();
+    let mut video_paths = Vec::new();
+    for path in all_media {
+        if is_image(&path) {
+            image_paths.push(path);
+        } else if video::is_video_path(&path) {
+            let canonical = fs::canonicalize(&path).unwrap_or(path);
+            video_paths.push(user_facing_path(&canonical));
+        }
+    }
+    let images = if image_paths.is_empty() {
+        Vec::new()
+    } else {
+        native_image_entries_from_paths_with_progress(image_paths, &state, |current, total| {
+            emit_image_import_progress(&app, current, total)
+        })?
+    };
+    Ok(MediaFolderSelection {
+        images,
+        video_paths,
+    })
 }
 
 #[tauri::command]
@@ -4638,28 +5161,73 @@ where
     }
 }
 
-fn clipboard_file_image_paths() -> Result<Option<Vec<String>>, String> {
+fn select_readable_clipboard_media_paths<R, S>(
+    paths: Vec<PathBuf>,
+    include_videos: bool,
+    video_max_mb: u32,
+    mut can_read: R,
+    mut file_size: S,
+) -> Option<Vec<PathBuf>>
+where
+    R: FnMut(&Path) -> bool,
+    S: FnMut(&Path) -> Option<u64>,
+{
+    if !include_videos {
+        return select_readable_clipboard_image_paths(paths, can_read);
+    }
+    let max_video_bytes = (video_max_mb as u64).saturating_mul(1024 * 1024);
+    let mut had_image_candidate = false;
+    let mut readable = Vec::new();
+
+    for path in paths {
+        if is_image(&path) {
+            had_image_candidate = true;
+            if can_read(&path) {
+                readable.push(path);
+            }
+        } else if video::is_video_path(&path)
+            && max_video_bytes > 0
+            && file_size(&path).is_some_and(|size| size > 0 && size <= max_video_bytes)
+            && can_read(&path)
+        {
+            readable.push(path);
+        }
+    }
+
+    if had_image_candidate && readable.is_empty() {
+        None
+    } else {
+        Some(readable)
+    }
+}
+
+fn clipboard_file_media_paths(
+    include_videos: bool,
+    video_max_mb: u32,
+) -> Result<Option<Vec<String>>, String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
     match clipboard.get().file_list() {
-        Ok(paths) => {
-            Ok(
-                select_readable_clipboard_image_paths(paths, |path| fs::File::open(path).is_ok())
-                    .map(|paths| {
-                        paths
-                            .into_iter()
-                            .map(|path| fs::canonicalize(&path).unwrap_or(path))
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .collect()
-                    }),
-            )
-        }
+        Ok(paths) => Ok(select_readable_clipboard_media_paths(
+            paths,
+            include_videos,
+            video_max_mb,
+            |path| fs::File::open(path).is_ok(),
+            |path| fs::metadata(path).ok().map(|meta| meta.len()),
+        )
+        .map(|paths| {
+            paths
+                .into_iter()
+                .map(|path| fs::canonicalize(&path).unwrap_or(path))
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect()
+        })),
         Err(arboard::Error::ContentNotAvailable) => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
 
-fn clipboard_image_paths() -> Result<Vec<String>, String> {
-    Ok(clipboard_file_image_paths()?.unwrap_or_default())
+fn clipboard_file_image_paths() -> Result<Option<Vec<String>>, String> {
+    clipboard_file_media_paths(false, 0)
 }
 
 #[tauri::command]
@@ -4676,10 +5244,23 @@ async fn read_clipboard_image() -> Result<Option<ClipboardImage>, String> {
 }
 
 #[tauri::command]
-async fn read_clipboard_paths() -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(clipboard_image_paths)
-        .await
-        .map_err(|error| error.to_string())?
+async fn read_clipboard_paths(
+    state: State<'_, DesktopState>,
+    include_videos: Option<bool>,
+) -> Result<Vec<String>, String> {
+    // Explicit manual clipboard reads (global shortcut / workbench paste) should
+    // accept copied video files even while background auto-monitoring is off.
+    let allow_videos = include_videos.unwrap_or(true);
+    let max_mb = if allow_videos {
+        u32::MAX
+    } else {
+        state.clipboard_video_max_mb.load(Ordering::Relaxed)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(clipboard_file_media_paths(allow_videos, max_mb)?.unwrap_or_default())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn write_clipboard_image(data: &[u8]) -> Result<(), String> {
@@ -4813,6 +5394,15 @@ async fn copy_image_path(path: String, as_file: Option<bool>, app: AppHandle, st
         let path = PathBuf::from(path);
         if !path.is_file() {
             return Err("结果文件已经不存在".to_string());
+        }
+        if video::is_video_path(&path) {
+            let canonical = fs::canonicalize(&path).unwrap_or(path);
+            let clean = PathBuf::from(user_facing_path(&canonical));
+            let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+            return clipboard
+                .set()
+                .file_list(&[clean])
+                .map_err(|error| format!("无法复制压缩视频：{error}"));
         }
         if as_file.unwrap_or(false) {
             let name = path.file_name().ok_or("结果文件没有文件名")?.to_string_lossy();
@@ -5108,8 +5698,69 @@ async fn load_app_profile(app: AppHandle) -> Result<Option<NativeAppProfile>, St
         .map_err(|error| format!("应用配置已损坏：{error}"))
 }
 
+fn sync_video_preferences_from_value(state: &DesktopState, prefs: &serde_json::Value) {
+    if let Some(enabled) = prefs
+        .get("clipboardVideoEnabled")
+        .and_then(|value| value.as_bool())
+    {
+        state
+            .clipboard_video_enabled
+            .store(enabled, Ordering::Relaxed);
+    }
+    if let Some(max_mb) = prefs
+        .get("clipboardVideoMaxMb")
+        .and_then(|value| value.as_u64())
+    {
+        if let Ok(max_mb_u32) = u32::try_from(max_mb) {
+            state
+                .clipboard_video_max_mb
+                .store(max_mb_u32.clamp(1, 2000), Ordering::Relaxed);
+        }
+    }
+    if let Some(custom_ffmpeg) = prefs
+        .get("customFfmpegPath")
+        .and_then(|value| value.as_str())
+    {
+        if let Ok(mut guard) = state.custom_ffmpeg_path.lock() {
+            let trimmed = custom_ffmpeg.trim();
+            *guard = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+    }
+    if let Some(video_preset_val) = prefs.get("videoPreset") {
+        if let Ok(preset) =
+            serde_json::from_value::<video::VideoPresetConfig>(video_preset_val.clone())
+        {
+            if let Ok(mut guard) = state.video_preset.lock() {
+                *guard = preset;
+            }
+        }
+    }
+}
+
+fn load_saved_video_preferences(app: &AppHandle, state: &DesktopState) {
+    let Ok(path) = app_profile_path(app) else {
+        return;
+    };
+    let Ok(data) = fs::read(path) else {
+        return;
+    };
+    let Ok(profile) = serde_json::from_slice::<NativeAppProfile>(&data) else {
+        return;
+    };
+    if let Some(prefs) = profile.desktop_preferences.as_ref() {
+        sync_video_preferences_from_value(state, prefs);
+    }
+}
+
 #[tauri::command]
-async fn save_app_profile(app: AppHandle, profile: NativeAppProfile) -> Result<(), String> {
+async fn save_app_profile(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    profile: NativeAppProfile,
+) -> Result<(), String> {
+    if let Some(prefs) = profile.desktop_preferences.as_ref() {
+        sync_video_preferences_from_value(&state, prefs);
+    }
     let path = app_profile_path(&app)?;
     let data = serde_json::to_vec_pretty(&profile).map_err(|error| error.to_string())?;
     let mut options = OpenOptions::new();
@@ -5270,9 +5921,9 @@ async fn reveal_path(path: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn open_image(path: String) -> Result<(), String> {
-    let target = fs::canonicalize(PathBuf::from(path)).map_err(|_| "图片已经不存在".to_string())?;
-    if !target.is_file() || !is_image(&target) {
-        return Err("目标不是支持的图片文件".to_string());
+    let target = fs::canonicalize(PathBuf::from(path)).map_err(|_| "文件已经不存在".to_string())?;
+    if !target.is_file() || (!is_image(&target) && !video::is_video_path(&target)) {
+        return Err("目标不是支持的图片或视频文件".to_string());
     }
     #[cfg(target_os = "windows")]
     {
@@ -6127,10 +6778,13 @@ async fn start_watcher(
             None
         };
         let rules = validated_watch_rules(&settings)?;
+        let watcher_generation = state.watcher_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        state.video_jobs.cancel_prefix("watch-video-");
         let app_handle = app.clone();
         let processing = state.processing.clone();
         let processing_for_callback = processing.clone();
         let rules_for_callback = rules.clone();
+        let any_watch_videos = rules_for_callback.iter().any(|(_, rule)| rule.include_videos);
         let mut seen = BTreeMap::new();
         let mut watcher = notify::recommended_watcher(
             move |result: notify::Result<notify::Event>| match result {
@@ -6144,7 +6798,7 @@ async fn start_watcher(
                             // of the tree, so only scan a directory when it was
                             // newly created (for example, a copied folder).
                             if created {
-                                collect_image_paths(&path)
+                                collect_media_paths(&path, any_watch_videos)
                             } else {
                                 Vec::new()
                             }
@@ -6160,7 +6814,13 @@ async fn start_watcher(
                         else {
                             continue;
                         };
-                        if !path.is_file() || !is_image(&path) || registered_output(&path) {
+                        let supported_media =
+                            is_image(&path) || (rule.include_videos && video::is_video_path(&path));
+                        if !path.is_file()
+                            || !supported_media
+                            || video::is_internal_temp_file(&path)
+                            || registered_output(&path)
+                        {
                             continue;
                         }
                         let output = if rule.output_folder.is_empty() {
@@ -6188,7 +6848,13 @@ async fn start_watcher(
                         settings.input_folder = source_root.to_string_lossy().to_string();
                         let processing = processing_for_callback.clone();
                         thread::spawn(move || {
-                            process_watched_file(app, path, settings, processing)
+                            process_watched_file(
+                                app,
+                                path,
+                                settings,
+                                processing,
+                                watcher_generation,
+                            )
                         });
                     }
                 }
@@ -6222,7 +6888,9 @@ async fn start_watcher(
                     let processing = processing.clone();
                     let mut settings = rule.clone();
                     settings.input_folder = source_root.to_string_lossy().to_string();
-                    thread::spawn(move || process_watched_file(app, path, settings, processing));
+                    thread::spawn(move || {
+                        process_watched_file(app, path, settings, processing, watcher_generation)
+                    });
                 }
             }
         }
@@ -6257,6 +6925,8 @@ async fn stop_watcher(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<CommandResult, String> {
+    state.watcher_generation.fetch_add(1, Ordering::SeqCst);
+    state.video_jobs.cancel_prefix("watch-video-");
     state
         .watcher
         .lock()
@@ -6714,13 +7384,15 @@ fn start_clipboard_monitor(app: AppHandle) {
         let mut last_fingerprint: Option<String> = None;
         let mut last_change_token: Option<u64> = None;
         loop {
-            let (enabled, quitting, ignore_until_ms, revision) = {
+            let (enabled, quitting, ignore_until_ms, revision, clipboard_video_enabled, clipboard_video_max_mb) = {
                 let state = app.state::<DesktopState>();
                 (
                     state.clipboard_monitor_control.enabled(state.clipboard_monitor_enabled.load(Ordering::Relaxed)),
                     state.quitting.load(Ordering::Relaxed),
                     state.clipboard_ignore_until_ms.load(Ordering::Relaxed),
                     state.clipboard_monitor_control.revision(),
+                    state.clipboard_video_enabled.load(Ordering::Relaxed),
+                    state.clipboard_video_max_mb.load(Ordering::Relaxed),
                 )
             };
             if quitting { return; }
@@ -6770,7 +7442,7 @@ fn start_clipboard_monitor(app: AppHandle) {
             }
             // Do not attribute newer content to the previous generation's app.
             if clipboard_change_token() != change_token { continue; }
-            let observed = match clipboard_file_image_paths() {
+            let observed = match clipboard_file_media_paths(clipboard_video_enabled, clipboard_video_max_mb) {
                 Ok(Some(paths)) => {
                     // A copied document may expose both a file path and its
                     // Finder/Explorer thumbnail as a bitmap. A file-list takes
@@ -6888,6 +7560,11 @@ pub fn run() {
             app.handle()
                 .set_activation_policy(tauri::ActivationPolicy::Regular)?;
 
+            load_saved_video_preferences(app.handle(), &app.state::<DesktopState>());
+            let startup_video_cache = video_cache_directory(app.handle());
+            thread::spawn(move || {
+                let _ = video::cleanup_video_cache(startup_video_cache.as_deref(), 24 * 3600);
+            });
             start_clipboard_monitor(app.handle().clone());
             click_through::start(app.handle().clone());
             if std::env::args().any(|argument| argument == "--minimized") {
@@ -6957,6 +7634,15 @@ pub fn run() {
             select_folder,
             suggest_screenshot_folder,
             select_images,
+            select_videos,
+            select_media_paths,
+            select_media_folder,
+            get_ffmpeg_status,
+            probe_video,
+            compress_video,
+            cancel_video_job,
+            export_cached_video,
+            delete_cached_video,
             select_image_entries,
             select_image_folder_entries,
             read_images_from_paths,
@@ -7446,6 +8132,8 @@ mod tests {
             strip_metadata: true,
             prevent_larger: true,
             target_size_kb: 0,
+            include_videos: false,
+            video_format: None,
         };
 
         let optimized = optimize_image(&path, &settings).expect("automatic optimisation");
@@ -7494,6 +8182,8 @@ mod tests {
             strip_metadata: true,
             prevent_larger: true,
             target_size_kb: 0,
+            include_videos: false,
+            video_format: None,
         };
 
         let optimized = optimize_image_data(original, "png".to_string(), &settings)
@@ -7546,6 +8236,8 @@ mod tests {
             strip_metadata: true,
             prevent_larger: true,
             target_size_kb: 0,
+            include_videos: false,
+            video_format: None,
         };
 
         for extension in ["jpg", "png", "webp"] {
@@ -7620,6 +8312,8 @@ mod tests {
             strip_metadata: true,
             prevent_larger: true,
             target_size_kb: 0,
+            include_videos: false,
+            video_format: None,
         };
         let lossless = optimize_image_data(
             original.clone(),
@@ -7824,6 +8518,8 @@ mod tests {
             strip_metadata: true,
             prevent_larger: true,
             target_size_kb: 0,
+            include_videos: false,
+            video_format: None,
         };
 
         let optimized = optimize_image_data(original.clone(), "jpg".to_string(), &settings)
@@ -7872,6 +8568,8 @@ mod tests {
             strip_metadata: true,
             prevent_larger: true,
             target_size_kb: 0,
+            include_videos: false,
+            video_format: None,
         };
         let balanced_result = optimize_image_data(original.clone(), "jpg".to_string(), &balanced)
             .expect("balanced native WebP");
@@ -8076,6 +8774,8 @@ mod tests {
             strip_metadata: true,
             prevent_larger: false,
             target_size_kb: 0,
+            include_videos: false,
+            video_format: None,
         };
         let optimized = optimize_image_data(original, "webp".to_string(), &settings)
             .expect("compress animated WebP");
@@ -8312,6 +9012,8 @@ mod tests {
             strip_metadata: true,
             prevent_larger: false,
             target_size_kb: 0,
+            include_videos: false,
+            video_format: None,
         };
         let error = match optimize_image_data(original.clone(), "webp".to_string(), &settings) {
             Ok(_) => panic!("static PNG output must be rejected"),
@@ -8399,6 +9101,8 @@ mod tests {
             strip_metadata: true,
             prevent_larger: true,
             target_size_kb: 0,
+            include_videos: false,
+            video_format: None,
         };
 
         let optimized = optimize_bytes(&path, &settings).expect("optimize jpeg");
@@ -8611,6 +9315,129 @@ mod tests {
         .unwrap();
         assert_eq!(received, optimised);
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn clipboard_video_monitoring_respects_toggle_and_size_limit() {
+        let clip = PathBuf::from("/tmp/screen-recording.mp4");
+        let huge = PathBuf::from("/tmp/huge-movie.mov");
+        let photo = PathBuf::from("/tmp/shot.png");
+
+        // Disabled by default: video files are ignored without falling back to thumbnail bitmap.
+        assert_eq!(
+            select_readable_clipboard_media_paths(
+                vec![clip.clone()],
+                false,
+                200,
+                |_| true,
+                |_| Some(5 * 1024 * 1024),
+            ),
+            Some(Vec::new())
+        );
+
+        // Enabled: video within limit is passed, oversized video is ignored.
+        assert_eq!(
+            select_readable_clipboard_media_paths(
+                vec![clip.clone(), huge.clone(), photo.clone()],
+                true,
+                50,
+                |_| true,
+                |path| {
+                    if path == huge {
+                        Some(120 * 1024 * 1024)
+                    } else {
+                        Some(10 * 1024 * 1024)
+                    }
+                },
+            ),
+            Some(vec![clip, photo])
+        );
+    }
+
+    #[test]
+    fn native_preferences_and_watcher_settings_default_video_options_safely() {
+        let prefs: NativeDesktopPreferences = serde_json::from_value(serde_json::json!({
+            "minimizeToTray": true,
+            "clipboardWatcherEnabled": false
+        }))
+        .unwrap();
+        assert!(!prefs.clipboard_video_enabled);
+        assert_eq!(prefs.clipboard_video_max_mb, 200);
+        assert!(prefs.custom_ffmpeg_path.is_none());
+        assert!(prefs.video_preset.is_none());
+
+        let prefs_with_preset: NativeDesktopPreferences = serde_json::from_value(serde_json::json!({
+            "minimizeToTray": true,
+            "clipboardWatcherEnabled": false,
+            "videoPreset": {
+                "mode": "smaller",
+                "format": "webm",
+                "quality": 64,
+                "targetSizeMb": 15,
+                "maxWidth": 1280,
+                "maxHeight": 720,
+                "scale": 100,
+                "maxFps": 30,
+                "audioMode": "mute",
+                "stripMetadata": true,
+                "hardwareAccel": false,
+                "preventLarger": true
+            }
+        }))
+        .unwrap();
+        let preset = prefs_with_preset.video_preset.unwrap();
+        assert_eq!(preset.mode, "smaller");
+        assert_eq!(preset.format, "webm");
+        assert_eq!(preset.quality, 64);
+        assert!(!preset.hardware_accel);
+        assert_eq!(preset.audio_mode, "mute");
+
+        // Explicitly clearing custom FFmpeg path ("") must not fall back to saved state.
+        let state = DesktopState::default();
+        *state.custom_ffmpeg_path.lock().unwrap() = Some("/opt/ffmpeg".to_string());
+        assert_eq!(
+            resolve_custom_ffmpeg_override(None, &state).as_deref(),
+            Some("/opt/ffmpeg")
+        );
+        assert_eq!(
+            resolve_custom_ffmpeg_override(Some("".to_string()), &state),
+            None
+        );
+        assert_eq!(
+            resolve_custom_ffmpeg_override(Some("  /usr/local/bin/ffmpeg ".to_string()), &state)
+                .as_deref(),
+            Some("/usr/local/bin/ffmpeg")
+        );
+
+        let settings = watch_test_settings(Path::new("/tmp/piclite-watch"));
+        assert!(!settings.include_videos);
+        assert!(settings.video_format.is_none());
+
+        // Pre-registering an output path before it exists on disk must match registered_output
+        // once the file is placed (eliminating @same-folder watcher re-trigger races).
+        let pre_dir = std::env::temp_dir().join(format!("piclite-pre-reg-{}", now_ms()));
+        fs::create_dir_all(&pre_dir).unwrap();
+        let future_output = pre_dir.join("clip-piclite.mp4");
+        record_optimised_output(&pre_dir, &future_output).unwrap();
+        fs::write(&future_output, b"encoded").unwrap();
+        assert!(
+            registered_output(&future_output),
+            "pre-registered output must match registered_output after file creation"
+        );
+        let _ = fs::remove_dir_all(&pre_dir);
+
+        // Folder watch collection must ignore PicLite internal temp/backup video files.
+        let dir = std::env::temp_dir().join(format!("piclite-watch-tmp-filter-{}", now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let real_video = dir.join("clip.mp4");
+        let tmp_video = dir.join(".piclite-tmp-123-1.mp4");
+        let bak_video = dir.join(".piclite-bak-123-1-clip.mp4");
+        fs::write(&real_video, b"video").unwrap();
+        fs::write(&tmp_video, b"temp").unwrap();
+        fs::write(&bak_video, b"bak").unwrap();
+        let collected = collect_media_paths(&dir, true);
+        assert_eq!(collected, vec![real_video]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
