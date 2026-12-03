@@ -159,6 +159,7 @@ function useToolQueue(bridge: BuiltinToolBridge | undefined, language: "zh" | "e
   const [notice, setNotice] = useState("");
   const t = useCallback((zh: string, en: string) => language === "en" ? en : zh, [language]);
   const add = useCallback((entries: NativeImageEntry[]) => {
+    if (!entries.length) return;
     const next = makeToolItems(entries);
     setItems((current) => [...current, ...next]);
     setNotice(t(`已加入 ${next.length} 张图片`, `Added ${next.length} ${next.length === 1 ? "image" : "images"}`));
@@ -171,7 +172,9 @@ function useToolQueue(bridge: BuiltinToolBridge | undefined, language: "zh" | "e
   useEffect(() => bridge?.onFileDrop((event) => {
     if (event.type === "error") setNotice(event.error || t("无法接收拖入的文件", "Could not receive dropped files"));
     if (event.type === "drop" && event.paths?.length) {
-      void bridge.readImageEntriesFromPaths(event.paths).then(add).catch(error => setNotice(String(error)));
+      void bridge.readImageEntriesFromPaths(event.paths).then((entries) => {
+        if (entries.length) add(entries);
+      }).catch(error => setNotice(String(error)));
     }
   }), [add, bridge, t]);
   const remove = useCallback((id: string) => setItems((current) => {
