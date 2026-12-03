@@ -76,7 +76,7 @@ fn save_result_copy(source: &Path, directory: &Path) -> Result<PathBuf, String> 
         .file_name()
         .and_then(|v| v.to_str())
         .ok_or("Invalid result filename")?;
-    let bytes = fs::read(source).map_err(|e| e.to_string())?;
+    let mut reader = fs::File::open(source).map_err(|e| e.to_string())?;
     let _guard = QUICK_OUTPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let destination = available_path(directory, name)?;
     let mut file = OpenOptions::new()
@@ -84,7 +84,10 @@ fn save_result_copy(source: &Path, directory: &Path) -> Result<PathBuf, String> 
         .create_new(true)
         .open(&destination)
         .map_err(|e| e.to_string())?;
-    file.write_all(&bytes).map_err(|e| e.to_string())?;
+    if let Err(error) = std::io::copy(&mut reader, &mut file) {
+        let _ = fs::remove_file(&destination);
+        return Err(error.to_string());
+    }
     Ok(destination)
 }
 

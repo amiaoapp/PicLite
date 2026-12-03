@@ -67,9 +67,11 @@ try {
     }));
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map(tool => tool.name).sort(), [
-      'piclite_compress', 'piclite_convert', 'piclite_create_cover', 'piclite_inspect',
+      'piclite_compress', 'piclite_compress_video', 'piclite_convert', 'piclite_create_cover', 'piclite_inspect',
     ]);
     assert.equal(tools.find(tool => tool.name === 'piclite_compress').inputSchema.properties.outputDirectory, undefined);
+    assert.equal(tools.find(tool => tool.name === 'piclite_compress_video').inputSchema.properties.outputDirectory, undefined);
+    assert.equal(tools.find(tool => tool.name === 'piclite_compress_video').inputSchema.properties.customFfmpegPath, undefined);
     assert.match(tools.find(tool => tool.name === 'piclite_compress').inputSchema.properties.paths.items.description, /relative/);
 
     const animation = apngFixture({ indexed: true, partial: true });
@@ -123,6 +125,8 @@ try {
 
     const escaped = await client.callTool({ name: 'piclite_inspect', arguments: { path: '../etc/passwd' } });
     assert.equal(escaped.isError, true, 'workspace paths must not escape the mounted directory');
+    const customFfmpegRejected = await client.callTool({ name: 'piclite_compress_video', arguments: { path: 'input/clip.mp4', customFfmpegPath: '/bin/sh' } });
+    assert.equal(customFfmpegRejected.isError, true, 'remote Docker MCP must reject customFfmpegPath');
     console.log('PASS remote MCP auth, bounded HTTP, workspace isolation, SVG compression/conversion, cover creation and source preservation');
   } finally {
     await client.close();
