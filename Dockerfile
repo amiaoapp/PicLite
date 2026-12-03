@@ -48,7 +48,7 @@ ENV NODE_ENV=production \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-      libayatana-appindicator3-1 libgtk-3-0 librsvg2-2 libssl3 \
+      ffmpeg libayatana-appindicator3-1 libgtk-3-0 librsvg2-2 libssl3 \
       libwebkit2gtk-4.1-0 libxdo3 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 piclite \

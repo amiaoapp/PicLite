@@ -25,6 +25,7 @@ await access(folders.input, constants.R_OK | constants.X_OK);
 await access(folders.output, constants.W_OK | constants.X_OK);
 
 const extensions = new Set('jpg jpeg jfif png apng webp gif avif bmp tif tiff ico qoi tga heic heif svg ppm pam'.split(' '));
+const videoExtensions = new Set('mp4 mov mkv webm m4v avi'.split(' '));
 const MiB = 1024 * 1024;
 const maxBatch = 20;
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
@@ -48,13 +49,14 @@ const remoteTools = tools.map(tool => {
   };
   delete properties.outputDirectory;
   delete properties.outputPath;
+  delete properties.customFfmpegPath;
   return { ...tool, inputSchema: { ...tool.inputSchema, properties }, description:
     `${tool.description} Use workspace-relative paths. New files are written into a unique output/ subdirectory.` };
 });
 
 class WorkspaceError extends Error {}
 
-async function workspaceFile(name, preset = false) {
+async function workspaceFile(name, kind = 'image') {
   const parts = typeof name === 'string' && name.length <= 4096 ? name.split('/') : [];
   const [folder, ...segments] = parts;
   if (!Object.hasOwn(folders, folder) || !segments.length ||
@@ -63,8 +65,23 @@ async function workspaceFile(name, preset = false) {
     throw new WorkspaceError('Use a relative path under input/ or output/ without hidden components');
   }
   const extension = extname(name).slice(1).toLowerCase();
-  if (preset ? extension !== 'json' : !extensions.has(extension)) {
-    throw new WorkspaceError(preset ? 'The preset must be a JSON file' : 'Use a supported image file');
+  const allowed = kind === 'preset'
+    ? extension === 'json'
+    : kind === 'video'
+      ? videoExtensions.has(extension)
+      : kind === 'media'
+        ? extensions.has(extension) || videoExtensions.has(extension)
+        : extensions.has(extension);
+  if (!allowed) {
+    throw new WorkspaceError(
+      kind === 'preset'
+        ? 'The preset must be a JSON file'
+        : kind === 'video'
+          ? 'Use a supported video file'
+          : kind === 'media'
+            ? 'Use a supported image or video file'
+            : 'Use a supported image file',
+    );
   }
   let path = folders[folder];
   let stat;
@@ -75,14 +92,19 @@ async function workspaceFile(name, preset = false) {
       throw new WorkspaceError('File not found or link is not allowed in the workspace');
     }
   }
-  if (stat.size > (preset ? MiB : 32 * MiB)) throw new WorkspaceError('Workspace file exceeds the size limit');
+  const maxBytes = kind === 'preset'
+    ? MiB
+    : videoExtensions.has(extension)
+      ? 512 * MiB
+      : 32 * MiB;
+  if (stat.size > maxBytes) throw new WorkspaceError('Workspace file exceeds the size limit');
   return { path, size: stat.size };
 }
 
 async function coverConfig(args) {
   let preset = {};
   if (args.presetPath !== undefined) {
-    const { path } = await workspaceFile(args.presetPath, true);
+    const { path } = await workspaceFile(args.presetPath, 'preset');
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const buffer = Buffer.alloc(MiB + 1);
@@ -108,8 +130,8 @@ async function coverConfig(args) {
 }
 
 const errorResult = text => ({ isError: true, content: [{ type: 'text', text }] });
-const toRelative = path => relative(root, path);
-const sanitize = text => typeof text === 'string' ? text.replaceAll(`${root}/`, '') : text;
+const toRelative = path => relative(root, path).replaceAll('\\', '/');
+const sanitize = text => typeof text === 'string' ? text.replaceAll(`${root}/`, '').replaceAll(`${root}\\`, '') : text;
 let busy = false;
 async function parseHttpBody(request) {
   const chunks = [];
@@ -125,7 +147,7 @@ async function parseHttpBody(request) {
 
 async function callTool({ name, arguments: args = {} }) {
   const tool = remoteTools.find(tool => tool.name === name);
-  if (!tool || !['piclite_inspect', 'piclite_compress', 'piclite_convert', 'piclite_create_cover'].includes(name)) {
+  if (!tool || !['piclite_inspect', 'piclite_compress', 'piclite_convert', 'piclite_create_cover', 'piclite_compress_video'].includes(name)) {
     return errorResult('Unknown tool');
   }
   if (!args || typeof args !== 'object' || Array.isArray(args) ||
@@ -136,10 +158,15 @@ async function callTool({ name, arguments: args = {} }) {
   busy = true;
   let job;
   let keep = false;
+  let timedOut = false;
   try {
     let params;
     if (name === 'piclite_inspect') {
-      params = { path: (await workspaceFile(args.path)).path };
+      params = { path: (await workspaceFile(args.path, 'media')).path };
+    } else if (name === 'piclite_compress_video') {
+      const file = await workspaceFile(args.path, 'video');
+      job = await mkdtemp(join(folders.output, 'job-'));
+      params = { ...args, path: file.path, outputDirectory: job };
     } else if (name === 'piclite_create_cover') {
       const imagePath = (await workspaceFile(args.imagePath)).path;
       const config = await coverConfig(args);
@@ -158,7 +185,7 @@ async function callTool({ name, arguments: args = {} }) {
     }
 
     const response = await client.callTool({ name, arguments: params }, undefined, { timeout: 300_000 });
-    if (response.isError) return errorResult(sanitize(response.content[0]?.text) || 'Image processing failed');
+    if (response.isError) return errorResult(sanitize(response.content[0]?.text) || 'Processing failed');
     const { result } = response.structuredContent;
     if (Array.isArray(result)) {
       for (const entry of result) {
@@ -166,6 +193,13 @@ async function callTool({ name, arguments: args = {} }) {
         if (entry.output) { entry.output = toRelative(entry.output); keep = true; }
         entry.error = sanitize(entry.error);
       }
+    } else if (name === 'piclite_compress_video') {
+      result.source = toRelative(result.source);
+      if (result.output) {
+        result.output = toRelative(result.output);
+        keep = true;
+      }
+      result.error = sanitize(result.error);
     } else {
       result.path = toRelative(result.path);
       keep = name === 'piclite_create_cover';
@@ -174,9 +208,11 @@ async function callTool({ name, arguments: args = {} }) {
   } catch (error) {
     if (error instanceof WorkspaceError) return errorResult(error.message);
     if (error.code === -32001) {
-      // A timed-out native call may still be working. Restart before admitting another job.
+      // A timed-out native call may still be working. Clean up job dir first,
+      // then restart before admitting another job.
+      timedOut = true;
       console.error('PicLite native call timed out');
-      process.exit(1);
+      return errorResult('PicLite processing timed out');
     }
     console.error('PicLite processing error', error.code ?? error.name);
     return errorResult('PicLite could not process the request');
@@ -184,6 +220,11 @@ async function callTool({ name, arguments: args = {} }) {
     try { if (job && !keep) await rm(job, { recursive: true, force: true }); }
     catch { console.error('PicLite could not clean up a failed job'); }
     busy = false;
+    if (timedOut) {
+      stopping = true;
+      await client.close().catch(() => {});
+      process.exit(1);
+    }
   }
 }
 
