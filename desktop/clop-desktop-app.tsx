@@ -1112,8 +1112,9 @@ function Preferences({ api }: { api: PicLiteBridge }) {
       clipboardWatcherEnabled: settings.clipboardOptimiser,
       clipboardExcludeOffice: settings.clipboardExcludeOffice,
       clipboardExcludedApps: settings.clipboardExcludedApps,
+      language: settings.language,
     });
-  }, [api, settings.appearance, settings.clipboardOptimiser, settings.clipboardExcludeOffice, settings.clipboardExcludedApps, settings.showInTaskbarDock]);
+  }, [api, settings.appearance, settings.clipboardOptimiser, settings.clipboardExcludeOffice, settings.clipboardExcludedApps, settings.language, settings.showInTaskbarDock]);
   useEffect(() => { void api.configureFloatingBehavior(settings.floatingCorner, settings.floatingClickThrough).catch(() => undefined); }, [api, settings.floatingCorner, settings.floatingClickThrough]);
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");

@@ -109,6 +109,7 @@ struct DesktopState {
     clipboard_source_policy: Mutex<clipboard_source::SourcePolicy>,
     clipboard_monitor_control: clipboard_monitor::ClipboardMonitorControl,
     clipboard_pause_menu: Mutex<Option<MenuItem<tauri::Wry>>>,
+    tray_language: Mutex<String>,
     /// Timestamp until which clipboard content was written by PicLite itself.
     /// The monitor must record it but must not feed the result back through the
     /// compressor, otherwise a copied result would be compressed repeatedly.
@@ -143,6 +144,7 @@ impl Default for DesktopState {
             clipboard_source_policy: Mutex::new(Default::default()),
             clipboard_monitor_control: Default::default(),
             clipboard_pause_menu: Mutex::new(None),
+            tray_language: Mutex::new("zh".to_string()),
             clipboard_ignore_until_ms: AtomicU64::new(0),
             shortcut_config_lock: Mutex::new(()),
             floating_corner: Mutex::new("bottom-right".to_string()),
@@ -163,6 +165,8 @@ struct NativeDesktopPreferences {
     #[serde(default = "default_true")]
     show_in_taskbar_dock: bool,
     clipboard_watcher_enabled: bool,
+    #[serde(default)]
+    language: Option<String>,
     #[serde(flatten)]
     clipboard_source_policy: clipboard_source::SourcePolicy,
 }
@@ -3560,9 +3564,14 @@ fn apply_clipboard_monitor_pause(app: &AppHandle, paused: bool) -> bool {
     if paused {
         if let Ok(mut pending) = state.pending_clipboard.lock() { *pending = None; }
     }
+    let language = state
+        .tray_language
+        .lock()
+        .map(|lang| lang.clone())
+        .unwrap_or_else(|_| "zh".to_string());
     if let Ok(menu) = state.clipboard_pause_menu.lock() {
         if let Some(menu) = menu.as_ref() {
-            let _ = menu.set_text(if paused { "恢复剪贴板检测" } else { "临时关闭剪贴板检测" });
+            let _ = menu.set_text(tray_menu_labels(&language, paused).pause_clipboard);
         }
     }
     let _ = app.emit("clipboard:monitor-paused", paused);
@@ -3595,6 +3604,9 @@ async fn update_desktop_preferences(
         .clipboard_monitor_enabled
         .store(preferences.clipboard_watcher_enabled, Ordering::Relaxed);
     *state.clipboard_source_policy.lock().map_err(|_| "剪贴板来源设置不可用")? = preferences.clipboard_source_policy;
+    if let Some(language) = preferences.language.as_deref() {
+        apply_tray_language(&app, language);
+    }
     if let Some(window) = app.get_webview_window("main") {
         window
             .set_skip_taskbar(!preferences.show_in_taskbar_dock)
@@ -5110,6 +5122,14 @@ async fn load_app_profile(app: AppHandle) -> Result<Option<NativeAppProfile>, St
 
 #[tauri::command]
 async fn save_app_profile(app: AppHandle, profile: NativeAppProfile) -> Result<(), String> {
+    if let Some(language) = profile
+        .desktop_preferences
+        .as_ref()
+        .and_then(|prefs| prefs.get("language"))
+        .and_then(|value| value.as_str())
+    {
+        apply_tray_language(&app, language);
+    }
     let path = app_profile_path(&app)?;
     let data = serde_json::to_vec_pretty(&profile).map_err(|error| error.to_string())?;
     let mut options = OpenOptions::new();
@@ -6293,23 +6313,140 @@ async fn get_watcher_state(state: State<'_, DesktopState>) -> Result<WatcherStat
     Ok(WatcherState { active, settings })
 }
 
-fn create_tray(app: &tauri::App) -> tauri::Result<()> {
-    let preferences = MenuItem::with_id(app, "preferences", "设置…", true, None::<&str>)?;
-    let batch = MenuItem::with_id(app, "show", "完整工作台", true, None::<&str>)?;
-    let floating = MenuItem::with_id(app, "dropzone", "打开悬浮窗", true, None::<&str>)?;
-    let optimise = MenuItem::with_id(app, "optimise_clipboard", "优化", true, None::<&str>)?;
-    let aggressive = MenuItem::with_id(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrayMenuLabels {
+    preferences: &'static str,
+    workbench: &'static str,
+    floating: &'static str,
+    clipboard_submenu: &'static str,
+    optimise_clipboard: &'static str,
+    aggressive_clipboard: &'static str,
+    downscale_clipboard: &'static str,
+    quicklook_clipboard: &'static str,
+    image_hosting_submenu: &'static str,
+    upload_current: &'static str,
+    image_host_settings: &'static str,
+    pause_clipboard: &'static str,
+    check_updates: &'static str,
+    about: &'static str,
+    quit: &'static str,
+}
+
+fn normalize_tray_language(language: &str) -> &'static str {
+    if language.trim().to_ascii_lowercase().starts_with("en") {
+        "en"
+    } else {
+        "zh"
+    }
+}
+
+fn tray_menu_labels(language: &str, paused: bool) -> TrayMenuLabels {
+    if normalize_tray_language(language) == "en" {
+        TrayMenuLabels {
+            preferences: "Preferences…",
+            workbench: "Open Workbench",
+            floating: "Open Floating Window",
+            clipboard_submenu: "Clipboard",
+            optimise_clipboard: "Optimise",
+            aggressive_clipboard: "Aggressive Optimise",
+            downscale_clipboard: "Downscale",
+            quicklook_clipboard: "Quick Look",
+            image_hosting_submenu: "Image Hosting",
+            upload_current: "Upload Current Result",
+            image_host_settings: "Image Host Settings…",
+            pause_clipboard: if paused {
+                "Resume Clipboard Monitoring"
+            } else {
+                "Pause Clipboard Monitoring"
+            },
+            check_updates: "Check for Updates",
+            about: "About PicLite",
+            quit: "Quit PicLite",
+        }
+    } else {
+        TrayMenuLabels {
+            preferences: "设置…",
+            workbench: "完整工作台",
+            floating: "打开悬浮窗",
+            clipboard_submenu: "剪贴板操作",
+            optimise_clipboard: "优化",
+            aggressive_clipboard: "激进优化",
+            downscale_clipboard: "缩小尺寸",
+            quicklook_clipboard: "快速预览",
+            image_hosting_submenu: "上传图床",
+            upload_current: "上传当前悬浮结果",
+            image_host_settings: "图床设置…",
+            pause_clipboard: if paused {
+                "恢复剪贴板检测"
+            } else {
+                "临时关闭剪贴板检测"
+            },
+            check_updates: "检查更新",
+            about: "关于 PicLite",
+            quit: "完全退出 PicLite",
+        }
+    }
+}
+
+fn load_saved_tray_language(app: &AppHandle) -> &'static str {
+    let Ok(path) = app_profile_path(app) else {
+        return "zh";
+    };
+    let Ok(data) = fs::read(path) else {
+        return "zh";
+    };
+    let Ok(profile) = serde_json::from_slice::<NativeAppProfile>(&data) else {
+        return "zh";
+    };
+    profile
+        .desktop_preferences
+        .as_ref()
+        .and_then(|prefs| prefs.get("language"))
+        .and_then(|value| value.as_str())
+        .map(normalize_tray_language)
+        .unwrap_or("zh")
+}
+
+fn build_tray_menu(
+    app: &AppHandle,
+    language: &str,
+    paused: bool,
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let labels = tray_menu_labels(language, paused);
+    let preferences = MenuItem::with_id(app, "preferences", labels.preferences, true, None::<&str>)?;
+    let batch = MenuItem::with_id(app, "show", labels.workbench, true, None::<&str>)?;
+    let floating = MenuItem::with_id(app, "dropzone", labels.floating, true, None::<&str>)?;
+    let optimise = MenuItem::with_id(
         app,
-        "optimise_clipboard_aggressive",
-        "激进优化",
+        "optimise_clipboard",
+        labels.optimise_clipboard,
         true,
         None::<&str>,
     )?;
-    let downscale = MenuItem::with_id(app, "downscale_clipboard", "缩小尺寸", true, None::<&str>)?;
-    let quicklook = MenuItem::with_id(app, "quicklook_clipboard", "快速预览", true, None::<&str>)?;
+    let aggressive = MenuItem::with_id(
+        app,
+        "optimise_clipboard_aggressive",
+        labels.aggressive_clipboard,
+        true,
+        None::<&str>,
+    )?;
+    let downscale = MenuItem::with_id(
+        app,
+        "downscale_clipboard",
+        labels.downscale_clipboard,
+        true,
+        None::<&str>,
+    )?;
+    let quicklook = MenuItem::with_id(
+        app,
+        "quicklook_clipboard",
+        labels.quicklook_clipboard,
+        true,
+        None::<&str>,
+    )?;
     let clipboard = Submenu::with_items(
         app,
-        "剪贴板操作",
+        labels.clipboard_submenu,
         true,
         &[&optimise, &aggressive, &downscale, &quicklook],
     )?;
@@ -6317,28 +6454,47 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
     let upload_current = MenuItem::with_id(
         app,
         "upload_current",
-        "上传当前悬浮结果",
+        labels.upload_current,
         true,
         None::<&str>,
     )?;
-    let image_host_settings =
-        MenuItem::with_id(app, "image_host_settings", "图床设置…", true, None::<&str>)?;
+    let image_host_settings = MenuItem::with_id(
+        app,
+        "image_host_settings",
+        labels.image_host_settings,
+        true,
+        None::<&str>,
+    )?;
     let image_hosting = Submenu::with_items(
         app,
-        "上传图床",
+        labels.image_hosting_submenu,
         true,
         &[&upload_current, &image_host_settings],
     )?;
 
-    let pause = MenuItem::with_id(app, "pause_clipboard", "临时关闭剪贴板检测", true, None::<&str>)?;
-    *app.state::<DesktopState>().clipboard_pause_menu.lock().unwrap() = Some(pause.clone());
-    let check_updates = MenuItem::with_id(app, "check_updates", "检查更新", true, None::<&str>)?;
-    let about = MenuItem::with_id(app, "about", "关于 PicLite", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "完全退出 PicLite", true, None::<&str>)?;
+    let pause = MenuItem::with_id(
+        app,
+        "pause_clipboard",
+        labels.pause_clipboard,
+        true,
+        None::<&str>,
+    )?;
+    if let Ok(mut guard) = app.state::<DesktopState>().clipboard_pause_menu.lock() {
+        *guard = Some(pause.clone());
+    }
+    let check_updates = MenuItem::with_id(
+        app,
+        "check_updates",
+        labels.check_updates,
+        true,
+        None::<&str>,
+    )?;
+    let about = MenuItem::with_id(app, "about", labels.about, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", labels.quit, true, None::<&str>)?;
     let separator_one = PredefinedMenuItem::separator(app)?;
     let separator_two = PredefinedMenuItem::separator(app)?;
     let separator_three = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(
+    Menu::with_items(
         app,
         &[
             &preferences,
@@ -6354,7 +6510,41 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
             &separator_three,
             &quit,
         ],
-    )?;
+    )
+}
+
+fn apply_tray_language(app: &AppHandle, language: &str) {
+    let normalized = normalize_tray_language(language);
+    let state = app.state::<DesktopState>();
+    let changed = match state.tray_language.lock() {
+        Ok(mut guard) => {
+            if guard.as_str() == normalized {
+                false
+            } else {
+                *guard = normalized.to_string();
+                true
+            }
+        }
+        Err(_) => false,
+    };
+    if !changed {
+        return;
+    }
+    if let Some(tray) = app.tray_by_id("piclite-tray") {
+        let paused = state.clipboard_monitor_control.paused();
+        if let Ok(menu) = build_tray_menu(app, normalized, paused) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
+}
+
+fn create_tray(app: &tauri::App) -> tauri::Result<()> {
+    let initial_language = load_saved_tray_language(app.handle());
+    if let Ok(mut guard) = app.state::<DesktopState>().tray_language.lock() {
+        *guard = initial_language.to_string();
+    }
+    let paused = app.state::<DesktopState>().clipboard_monitor_control.paused();
+    let menu = build_tray_menu(app.handle(), initial_language, paused)?;
 
     let initial_tray_icon = TauriImage::from_bytes(include_bytes!("../icons/tray-light.png"))
         .unwrap_or_else(|_| app.default_window_icon().expect("missing app icon").clone());
@@ -9158,5 +9348,45 @@ mod tests {
             b"existing"
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn tray_menu_labels_switch_cleanly_between_english_and_chinese() {
+        assert_eq!(normalize_tray_language("en"), "en");
+        assert_eq!(normalize_tray_language("en-GB"), "en");
+        assert_eq!(normalize_tray_language("EN-US"), "en");
+        assert_eq!(normalize_tray_language("zh"), "zh");
+        assert_eq!(normalize_tray_language(""), "zh");
+
+        let en_active = tray_menu_labels("en", false);
+        assert_eq!(en_active.preferences, "Preferences…");
+        assert_eq!(en_active.workbench, "Open Workbench");
+        assert_eq!(en_active.floating, "Open Floating Window");
+        assert_eq!(en_active.clipboard_submenu, "Clipboard");
+        assert_eq!(en_active.pause_clipboard, "Pause Clipboard Monitoring");
+        assert_eq!(en_active.quit, "Quit PicLite");
+
+        let en_paused = tray_menu_labels("en", true);
+        assert_eq!(en_paused.pause_clipboard, "Resume Clipboard Monitoring");
+
+        let zh_active = tray_menu_labels("zh", false);
+        assert_eq!(zh_active.preferences, "设置…");
+        assert_eq!(zh_active.pause_clipboard, "临时关闭剪贴板检测");
+        assert_eq!(tray_menu_labels("zh", true).pause_clipboard, "恢复剪贴板检测");
+
+        let prefs: NativeDesktopPreferences = serde_json::from_value(serde_json::json!({
+            "minimizeToTray": true,
+            "clipboardWatcherEnabled": false,
+            "language": "en"
+        }))
+        .expect("deserialize NativeDesktopPreferences with language");
+        assert_eq!(prefs.language.as_deref(), Some("en"));
+
+        let legacy: NativeDesktopPreferences = serde_json::from_value(serde_json::json!({
+            "minimizeToTray": true,
+            "clipboardWatcherEnabled": false
+        }))
+        .expect("deserialize NativeDesktopPreferences without language");
+        assert_eq!(legacy.language, None);
     }
 }
