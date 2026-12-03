@@ -259,7 +259,7 @@ type NativeBridge = DesktopUpdateBridge & {
   saveImportedFont: (family: string, data: Uint8Array) => Promise<void>;
   listSystemFonts: () => Promise<SystemFontInfo[]>;
   readSystemFont: (path: string, faceIndex: number) => Promise<{ data: Uint8Array }>;
-  updateDesktopPreferences: (preferences: { minimizeToTray: boolean; showInTaskbarDock: boolean; clipboardWatcherEnabled: boolean; clipboardExcludeOffice: boolean; clipboardExcludedApps: string[] }) => Promise<void>;
+  updateDesktopPreferences: (preferences: { minimizeToTray: boolean; showInTaskbarDock: boolean; clipboardWatcherEnabled: boolean; clipboardExcludeOffice: boolean; clipboardExcludedApps: string[]; language?: "zh" | "en" }) => Promise<void>;
   setWindowTheme: (theme: ThemeMode) => Promise<void>;
   setWindowMaterial?: (options: { enabled: boolean; radius?: number }) => Promise<import("../desktop/clop-types").WindowMaterialState>;
   startDragging: () => Promise<void>;
@@ -2994,8 +2994,9 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
       clipboardWatcherEnabled: desktopPreferences.clipboardWatcherEnabled,
       clipboardExcludeOffice: desktopPreferences.clipboardExcludeOffice,
       clipboardExcludedApps: desktopPreferences.clipboardExcludedApps,
+      language: desktopPreferences.language,
     });
-  }, [desktopPreferences.clipboardWatcherEnabled, desktopPreferences.clipboardExcludeOffice, desktopPreferences.clipboardExcludedApps, desktopPreferences.minimizeToTray, desktopPreferences.showInTaskbarDock, nativeBridge]);
+  }, [desktopPreferences.clipboardWatcherEnabled, desktopPreferences.clipboardExcludeOffice, desktopPreferences.clipboardExcludedApps, desktopPreferences.language, desktopPreferences.minimizeToTray, desktopPreferences.showInTaskbarDock, nativeBridge]);
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
