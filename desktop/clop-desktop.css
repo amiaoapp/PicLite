@@ -199,6 +199,9 @@ svg { width: 18px; height: 18px; }
 .result-error { color: #ffaaa5; }
 .result-card .progress { width: 76%; background: rgba(255,255,255,.2); }
 .result-card.working .progress i { display: block; width: 44%; height: 100%; border-radius: inherit; background: #c8ff5c; animation: working 1.1s ease-in-out infinite alternate; }
+.result-card.working .progress.determinate i { animation: none; transition: width .22s ease; }
+html .floating-results .result-cancel-button { margin-top: 4px; min-height: 24px; padding: 3px 13px; border: 1px solid rgba(255,255,255,.32); border-radius: 99px; color: #fff; background: rgba(24,25,28,.76); font-size: 11px; line-height: 1.25; font-weight: 500; pointer-events: auto; backdrop-filter: blur(8px); }
+html .floating-results .result-cancel-button:hover { background: rgba(196,64,64,.88); border-color: rgba(255,210,210,.55); }
 @keyframes working { to { transform: translateX(125%); } }
 .result-close { position: absolute; z-index: 8; top: 10px; left: 10px; width: 31px; height: 31px; display: grid; place-items: center; border: 0; border-radius: 50%; color: #222; background: rgba(250,247,243,.92); box-shadow: 0 3px 10px rgba(0,0,0,.18); opacity: 0; pointer-events: none; transform: scale(.9); transition: opacity .15s, transform .15s; }
 .result-card:is(:hover:not([data-pointer-tracked="true"]),[data-pointer-inside="true"]) .result-close, .result-card:has(:focus-visible):not([data-window-focused="false"]) .result-close { opacity: 1; pointer-events: auto; transform: scale(1); }
@@ -392,4 +395,32 @@ html .floating-preview > .floating-results.floating-results { width: 100%; heigh
 .floating-empty-footer > span { font-size: clamp(6px, 3.1cqw, 10px); }
 @container (max-width: 260px) {
   .floating-empty { padding: 6px; gap: 4px; }
+}
+
+/* Video & FFmpeg preferences */
+.video-status-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px; border-bottom: 1px solid var(--line); }
+.video-status-main { min-width: 0; display: grid; gap: 4px; }
+.video-status-badge { display: inline-flex; align-items: center; width: fit-content; min-height: 22px; padding: 2px 9px; border-radius: 99px; font-size: 10px; font-weight: 700; }
+.video-status-badge.ready { color: #1b6b43; background: rgba(44, 154, 97, .16); }
+.video-status-badge.missing { color: #9f3e2e; background: rgba(200, 75, 75, .15); }
+.video-status-badge.checking { color: var(--accent); background: var(--accent-soft); }
+html[data-theme="dark"] .video-status-badge.ready { color: #9be8bd; background: rgba(44, 154, 97, .24); }
+html[data-theme="dark"] .video-status-badge.missing { color: #ffb4a8; background: rgba(200, 75, 75, .26); }
+.video-version-text { color: var(--ink); font-size: 10px; overflow-wrap: anywhere; }
+.video-path-text { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 500 10px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.video-error-text { color: #b84438; font-size: 10px; overflow-wrap: anywhere; }
+html[data-theme="dark"] .video-error-text { color: #ffb4a8; }
+.video-hw-chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; max-width: 360px; }
+.video-hw-chip { padding: 3px 8px; border-radius: 6px; color: var(--accent); background: var(--accent-soft); font: 600 10px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.video-hw-chip.muted { color: var(--muted); background: rgba(127, 127, 127, .12); font-family: inherit; font-weight: 500; }
+.settings-control .video-path-fields { width: min(360px, 100%); }
+.settings-control .video-path-fields input { flex: 1 1 180px; width: auto; min-width: 0; }
+.video-status-banner .settings-button,
+.settings-control .video-path-fields .settings-button { flex: 0 0 auto; white-space: nowrap; }
+.video-install-hint { padding: 10px 12px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 55%, transparent); display: grid; gap: 3px; }
+.video-install-hint strong { font-size: 10px; }
+.video-install-hint p { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+@media (max-width: 760px) {
+  .video-status-banner { flex-wrap: wrap; }
+  .video-hw-chips { justify-content: flex-start; }
 }
