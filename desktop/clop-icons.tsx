@@ -12,6 +12,7 @@ const paths: Record<string, React.ReactNode> = {
   "clipboard-paused": <g data-clipboard-paused-icon="true"><path d="M11 21H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2m6 0h2a2 2 0 0 1 2 2v4M9 4.5V3h6v1.5M8 10h7M8 14h3"/><circle cx="17" cy="17" r="5" stroke="#b72436"/><path d="m13.5 13.5 7 7" stroke="#b72436"/></g>,
   folder: <path d="M3 7.5h7l2-2h9v13H3z"/>,
   image: <><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9" r="1.4"/><path d="m5 17 4-4 3 3 2.5-2.5L19 18"/></>,
+  video: <><rect x="2.5" y="5" width="14" height="14" rx="2.5"/><path d="m16.5 10 5-3v10l-5-3Z"/></>,
   drop: <><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 18v3h16v-3"/></>,
   zones: <><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></>,
   workbench: <><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M9 9v11"/></>,

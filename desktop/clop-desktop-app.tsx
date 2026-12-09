@@ -25,16 +25,36 @@ import { createAutomaticResultCopier } from "./automatic-result-copy";
 import { FloatingIconDrag, rememberFloatingSize } from "./floating-window-state";
 import { fileName, formatBytes, loadSettings, nativePathIdentity, resolveOptimisationPreset, saveSettings, subscribeSettings, toNativeFormat, tr } from "./clop-store";
 import type { DesktopSettings, FloatingAction, FloatingWatermark, ImageFormat, Language, OptimisationPreset, PicLiteBridge, QuickCompressResult, QuickCompressSettings, StoredUploadProfile } from "./clop-types";
+import {
+  DEFAULT_VIDEO_PRESET,
+  formatDuration,
+  isVideoPath,
+  videoModeQuality,
+  type FfmpegStatus,
+  type VideoAudioMode,
+  type VideoCompressMode,
+  type VideoCompressRequest,
+  type VideoOutputFormat,
+  type VideoPreset,
+  type VideoProgressEvent,
+} from "../app/video-formats";
 import packageManifest from "../package.json";
 
 type ResultItem = QuickCompressResult & {
   id: string;
+  kind?: "image" | "video";
+  jobId?: string;
   originalSource?: string;
   reencodeSource?: string;
   editorQuality?: number;
   preview?: string;
   width?: number;
   height?: number;
+  durationSecs?: number;
+  encoderUsed?: string;
+  videoProgress?: VideoProgressEvent;
+  videoFormat?: VideoOutputFormat;
+  videoScale?: number;
   history?: ResultItem[];
   smartCompression?: boolean;
   formatChoice?: ImageFormat | "auto";
@@ -77,6 +97,63 @@ import { SUPPORTED_IMAGE_PATH } from "../app/image-formats";
 
 function supportedImagePaths(paths: string[]) {
   return [...new Set(paths.filter((path) => SUPPORTED_IMAGE_PATH.test(fileName(path))))];
+}
+
+function supportedVideoPaths(paths: string[]) {
+  return [...new Set(paths.filter((path) => isVideoPath(path)))];
+}
+
+function revokePreview(url?: string) {
+  if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+}
+
+function nextVideoJobId() {
+  return `vid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function buildVideoRequest(
+  sourcePath: string,
+  jobId: string,
+  settings: DesktopSettings,
+  overrides: Partial<VideoPreset> = {},
+): VideoCompressRequest {
+  const preset: VideoPreset = { ...DEFAULT_VIDEO_PRESET, ...settings.videoPreset, ...overrides };
+  return {
+    jobId,
+    sourcePath,
+    ...preset,
+    exportMode: settings.filePlacement,
+    exportSuffix: settings.outputSuffix,
+    fixedFolder: settings.outputFolder || undefined,
+    customFfmpegPath: settings.customFfmpegPath.trim() || undefined,
+  };
+}
+
+function videoProgressLabel(language: Language, progress?: VideoProgressEvent) {
+  if (!progress) return tr(language, "等待视频压缩…", "Queued for video compression…");
+  if (progress.stage === "probing") return tr(language, "正在分析视频…", "Probing video…");
+  if (progress.stage === "finalising") return tr(language, "正在封装视频…", "Finalising video…");
+  const percent = Math.round(Math.max(0, Math.min(100, progress.percent)));
+  const parts = [`${percent}%`];
+  if (progress.speed) parts.push(progress.speed);
+  if (progress.pass) parts.push(tr(language, `第 ${progress.pass} 遍`, `Pass ${progress.pass}`));
+  return parts.join(" · ");
+}
+
+function videoResolutionValue(maxWidth: number, maxHeight: number) {
+  if (maxWidth >= 3840 || maxHeight >= 2160) return "2160";
+  if (maxWidth >= 1920 || maxHeight >= 1080) return "1080";
+  if (maxWidth >= 1280 || maxHeight >= 720) return "720";
+  if (maxWidth >= 854 || maxHeight >= 480) return "480";
+  return "0";
+}
+
+function videoResolutionBounds(choice: string): { maxWidth: number; maxHeight: number } {
+  if (choice === "2160") return { maxWidth: 3840, maxHeight: 2160 };
+  if (choice === "1080") return { maxWidth: 1920, maxHeight: 1080 };
+  if (choice === "720") return { maxWidth: 1280, maxHeight: 720 };
+  if (choice === "480") return { maxWidth: 854, maxHeight: 480 };
+  return { maxWidth: 0, maxHeight: 0 };
 }
 
 function loadWorkspacePlugins() {
@@ -213,86 +290,305 @@ async function attachPreviews(items: ResultItem[], api: PicLiteBridge) {
   }
 }
 
-function useOptimiser(api: PicLiteBridge | undefined, settings: DesktopSettings, onFocus?: (id:string)=>void, onCopyError?: (error: unknown)=>void) {
+function useOptimiser(api: PicLiteBridge | undefined, settings: DesktopSettings, onFocus?: (id:string)=>void, onCopyError?: (error: unknown)=>void, maxResultsOverride?: number) {
   const copyState = useRef({ enabled: settings.autoCopyDropResults, onCopyError });
+  const videoOutputPathsRef = useRef(new Set<string>());
   useEffect(() => { copyState.current = { enabled: settings.autoCopyDropResults, onCopyError }; }, [settings.autoCopyDropResults, onCopyError]);
   const copier = useRef<ReturnType<typeof createAutomaticResultCopier> | null>(null);
   useEffect(() => {
     if (!api) return;
-    copier.current = createAutomaticResultCopier(path => api.copyImagePath(path), () => copyState.current.enabled,
-      error => copyState.current.onCopyError?.(error));
+    copier.current = createAutomaticResultCopier(
+      path => api.copyImagePath(path, isVideoPath(path) || videoOutputPathsRef.current.has(path)),
+      () => copyState.current.enabled,
+      error => copyState.current.onCopyError?.(error),
+    );
     return () => { copyState.current.enabled = false; copier.current = null; };
   }, [api]);
   const [results, setResults] = useState<ResultItem[]>([]);
   const resultsRef = useRef<ResultItem[]>([]);
-  const [working, setWorking] = useState(false);
+  const [workingCount, setWorkingCount] = useState(0);
+  const working = workingCount > 0;
+  const videoQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const cancelledJobsRef = useRef(new Set<string>());
+  const removedIdsRef = useRef(new Set<string>());
 
-  const resultLimit = Math.max(1, Math.min(20, settings.floatingMaxResults || 5));
+  const resultLimit = maxResultsOverride ?? Math.max(1, Math.min(20, settings.floatingMaxResults || 5));
 
   useEffect(() => { resultsRef.current = results; }, [results]);
   useEffect(() => () => {
-    resultsRef.current.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
+    resultsRef.current.forEach((item) => revokePreview(item.preview));
   }, []);
+
+  useEffect(() => {
+    if (!api?.onVideoProgress) return;
+    return api.onVideoProgress((event) => {
+      setResults((current) => {
+        let changed = false;
+        const next = current.map((item) => {
+          if (item.jobId !== event.jobId) return item;
+          changed = true;
+          return { ...item, videoProgress: event };
+        });
+        return changed ? next : current;
+      });
+    });
+  }, [api]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setResults((current) => {
       if (current.length <= resultLimit) return current;
-      current.slice(resultLimit).forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
+      current.slice(resultLimit).forEach((item) => revokePreview(item.preview));
       return current.slice(0, resultLimit);
     }), 0);
     return () => window.clearTimeout(timer);
   }, [resultLimit]);
 
-  const optimise = useCallback(async (paths: string[], replace = false, overrides: Partial<OptimisationPreset> = {}) => {
+  const enqueueVideoJob = useCallback((
+    id: string,
+    jobId: string,
+    source: string,
+    effectiveSettings: DesktopSettings,
+    overrides: Partial<VideoPreset> = {},
+    previousSnapshot?: ResultItem,
+  ) => {
+    if (!api?.compressVideo) return Promise.resolve(false);
+    const request = buildVideoRequest(source, jobId, effectiveSettings, overrides);
+    setWorkingCount((count) => count + 1);
+    const task = videoQueueRef.current.then(async () => {
+      try {
+        if (cancelledJobsRef.current.has(jobId)) {
+          cancelledJobsRef.current.delete(jobId);
+          setResults((current) => current.map((candidate) => {
+            if (candidate.id !== id) return candidate;
+            return previousSnapshot
+              ? { ...previousSnapshot, history: candidate.history }
+              : { ...candidate, status: "error", videoProgress: undefined, error: tr(effectiveSettings.language, "已取消", "Cancelled") };
+          }));
+          return false;
+        }
+        if (api.probeVideo && !previousSnapshot?.preview) {
+          try {
+            const probe = await api.probeVideo(source, request.customFfmpegPath);
+            if (probe) {
+              setResults((current) => current.map((candidate) => candidate.id === id ? {
+                ...candidate,
+                originalBytes: candidate.originalBytes ?? probe.sizeBytes,
+                width: probe.width || candidate.width,
+                height: probe.height || candidate.height,
+                durationSecs: probe.durationSecs || candidate.durationSecs,
+                preview: probe.thumbnailDataUrl || candidate.preview,
+              } : candidate));
+            }
+          } catch {
+            // Probe failure should not block FFmpeg error reporting from compressVideo.
+          }
+        }
+        if (cancelledJobsRef.current.has(jobId)) {
+          cancelledJobsRef.current.delete(jobId);
+          setResults((current) => current.map((candidate) => {
+            if (candidate.id !== id) return candidate;
+            return previousSnapshot
+              ? { ...previousSnapshot, history: candidate.history }
+              : { ...candidate, status: "error", videoProgress: undefined, error: tr(effectiveSettings.language, "已取消", "Cancelled") };
+          }));
+          return false;
+        }
+        const result = await api.compressVideo(request);
+        const wasCancelled = result.cancelled || cancelledJobsRef.current.has(jobId);
+        cancelledJobsRef.current.delete(jobId);
+        if (wasCancelled) {
+          setResults((current) => current.map((candidate) => {
+            if (candidate.id !== id) return candidate;
+            return previousSnapshot
+              ? { ...previousSnapshot, history: candidate.history }
+              : { ...candidate, status: "error", videoProgress: undefined, error: tr(effectiveSettings.language, "已取消", "Cancelled") };
+          }));
+          return false;
+        }
+        if (result.error || !result.output) {
+          const message = result.error || tr(effectiveSettings.language, "没有生成压缩视频", "No compressed video was created");
+          setResults((current) => current.map((candidate) => candidate.id === id ? {
+            ...candidate,
+            status: "error",
+            videoProgress: undefined,
+            error: message,
+          } : candidate));
+          return false;
+        }
+        const existing = resultsRef.current.find((candidate) => candidate.id === id);
+        const buildFinished = (candidate: ResultItem): ResultItem => ({
+          ...candidate,
+          kind: "video",
+          source: candidate.originalSource || source,
+          originalSource: candidate.originalSource || source,
+          output: result.output,
+          originalBytes: candidate.originalBytes ?? result.originalBytes,
+          outputBytes: result.outputBytes,
+          width: result.width || candidate.width,
+          height: result.height || candidate.height,
+          durationSecs: result.durationSecs || candidate.durationSecs,
+          encoderUsed: result.encoderUsed,
+          keptOriginal: result.keptOriginal,
+          preview: result.thumbnailDataUrl || candidate.preview,
+          editorQuality: request.quality,
+          videoFormat: request.format,
+          videoScale: request.scale,
+          videoProgress: undefined,
+          error: undefined,
+          status: "done",
+          history: previousSnapshot ? [...(candidate.history || []), previousSnapshot] : candidate.history,
+        });
+        const finishedItem: ResultItem = existing
+          ? buildFinished(existing)
+          : {
+              id,
+              kind: "video",
+              source,
+              originalSource: source,
+              output: result.output,
+              originalBytes: result.originalBytes,
+              outputBytes: result.outputBytes,
+              width: result.width,
+              height: result.height,
+              durationSecs: result.durationSecs,
+              encoderUsed: result.encoderUsed,
+              keptOriginal: result.keptOriginal,
+              preview: result.thumbnailDataUrl,
+              editorQuality: request.quality,
+              videoFormat: request.format,
+              videoScale: request.scale,
+              status: "done",
+              history: previousSnapshot ? [previousSnapshot] : undefined,
+            };
+        setResults((current) => {
+          if (!current.some((candidate) => candidate.id === id)) return current;
+          return promoteFloatingResult(
+            current.map((candidate) => candidate.id === id ? buildFinished(candidate) : candidate),
+            id,
+          );
+        });
+        if (!removedIdsRef.current.has(id)) {
+          if (finishedItem.output) videoOutputPathsRef.current.add(finishedItem.output);
+          onFocus?.(id);
+          void copier.current?.([finishedItem]);
+        }
+        return true;
+      } catch (error) {
+        cancelledJobsRef.current.delete(jobId);
+        const message = error instanceof Error ? error.message : String(error);
+        setResults((current) => current.map((candidate) => candidate.id === id ? {
+          ...candidate,
+          status: "error",
+          videoProgress: undefined,
+          error: message,
+        } : candidate));
+        return false;
+      } finally {
+        setWorkingCount((count) => Math.max(0, count - 1));
+      }
+    });
+    videoQueueRef.current = task.then(() => undefined, () => undefined);
+    return task;
+  }, [api, onFocus]);
+
+  const cancelVideo = useCallback((item: ResultItem) => {
+    if (!item.jobId) return;
+    cancelledJobsRef.current.add(item.jobId);
+    void api?.cancelVideoJob?.(item.jobId).catch(() => undefined);
+  }, [api]);
+
+  const optimise = useCallback(async (
+    paths: string[],
+    replace = false,
+    overrides: Partial<OptimisationPreset> = {},
+    videoOverrides: Partial<VideoPreset> = {},
+  ) => {
     const imagePaths = supportedImagePaths(paths);
-    if (!api || !imagePaths.length) return [] as ResultItem[];
+    const videoPaths = supportedVideoPaths(paths);
+    if (!api || (!imagePaths.length && !videoPaths.length)) return [] as ResultItem[];
     const effectiveSettings = { ...settings, preset: { ...settings.preset, ...overrides } };
-    const unique = imagePaths;
-    setWorking(true);
+    const effectiveVideoFormat = videoOverrides.format ?? effectiveSettings.videoPreset.format;
+    const effectiveVideoScale = videoOverrides.scale ?? effectiveSettings.videoPreset.scale;
+    const effectiveVideoQuality = videoOverrides.quality ?? effectiveSettings.videoPreset.quality;
     const smartCompression = effectiveSettings.preset.mode === "auto";
-    const placeholders: ResultItem[] = unique.map((source) => ({ id: `${source}-${Date.now()}-${Math.random()}`, source, keptOriginal: false, smartCompression, formatChoice: smartCompression ? "auto" : undefined, status: "working" }));
-    onFocus?.(placeholders[0].id);
+    const imagePlaceholders: ResultItem[] = imagePaths.map((source) => ({
+      id: `${source}-${Date.now()}-${Math.random()}`,
+      kind: "image",
+      source,
+      originalSource: source,
+      keptOriginal: false,
+      smartCompression,
+      formatChoice: smartCompression ? "auto" : undefined,
+      status: "working",
+    }));
+    const videoPlaceholders: ResultItem[] = videoPaths.map((source) => ({
+      id: `${source}-${Date.now()}-${Math.random()}`,
+      kind: "video",
+      jobId: nextVideoJobId(),
+      source,
+      originalSource: source,
+      keptOriginal: false,
+      videoFormat: effectiveVideoFormat,
+      videoScale: effectiveVideoScale,
+      editorQuality: effectiveVideoQuality,
+      status: "working",
+    }));
+    const allPlaceholders = [...videoPlaceholders, ...imagePlaceholders];
+    const activeVideoPlaceholders = videoPlaceholders.slice(0, resultLimit);
+    onFocus?.(allPlaceholders[0].id);
     setResults((current) => {
-      const next = (replace ? placeholders : [...placeholders, ...current]).slice(0, resultLimit);
-      if (!replace) current.filter((item) => !next.some((candidate) => candidate.id === item.id)).forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
+      const next = (replace ? allPlaceholders : [...allPlaceholders, ...current]).slice(0, resultLimit);
+      if (!replace) current.filter((item) => !next.some((candidate) => candidate.id === item.id)).forEach((item) => revokePreview(item.preview));
       return next;
     });
-    try {
-      const output = await api.quickCompressPaths(unique, nativeSettings(effectiveSettings));
-      const finished: ResultItem[] = placeholders.map((placeholder, index) => {
-        const item = output[index];
-        const error = item?.error || (!item?.output ? tr(settings.language, "没有生成压缩结果", "No optimised result was created") : undefined);
-        return { ...placeholder, ...item, originalSource: placeholder.source, error, status: error ? "error" : "done" };
-      });
-      // Native completion is independent of preview I/O and WebView decoding.
-      // Keep the exact output and metrics usable even if its preview stalls.
-      setResults(current=>current.map(item=>finished.find(candidate=>candidate.id===item.id)||item));
-      void copier.current?.(finished);
-      const latest=finished.slice(0,resultLimit).filter(item=>item.status==="done").at(-1);
-      if(latest){onFocus?.(latest.id);setResults(current=>promoteFloatingResult(current,latest.id));}
-      void attachPreviews(finished, api).then((previewed) => {
-        setResults(current => current.map(item => {
-          const index = finished.indexOf(item);
-          return index < 0 ? item : previewed[index];
-        }));
-      });
-      return finished;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setResults((current) => current.map((item) => placeholders.some((candidate) => candidate.id === item.id) ? { ...item, status: "error", error: message } : item));
-      return [] as ResultItem[];
-    } finally {
-      setWorking(false);
+
+    const videoPromise = Promise.all(
+      activeVideoPlaceholders.map((placeholder) =>
+        enqueueVideoJob(placeholder.id, placeholder.jobId!, placeholder.source, effectiveSettings, videoOverrides),
+      ),
+    );
+
+    let finishedImages: ResultItem[] = [];
+    if (imagePlaceholders.length) {
+      setWorkingCount((count) => count + 1);
+      try {
+        const output = await api.quickCompressPaths(imagePaths, nativeSettings(effectiveSettings));
+        finishedImages = imagePlaceholders.map((placeholder, index) => {
+          const item = output[index];
+          const error = item?.error || (!item?.output ? tr(settings.language, "没有生成压缩结果", "No optimised result was created") : undefined);
+          return { ...placeholder, ...item, originalSource: placeholder.source, error, status: error ? "error" : "done" };
+        });
+        // Native completion is independent of preview I/O and WebView decoding.
+        // Keep the exact output and metrics usable even if its preview stalls.
+        setResults(current=>current.map(item=>finishedImages.find(candidate=>candidate.id===item.id)||item));
+        void copier.current?.(finishedImages);
+        const latest=finishedImages.slice(0,resultLimit).filter(item=>item.status==="done").at(-1);
+        if(latest){onFocus?.(latest.id);setResults(current=>promoteFloatingResult(current,latest.id));}
+        void attachPreviews(finishedImages, api).then((previewed) => {
+          setResults(current => current.map(item => {
+            const index = finishedImages.indexOf(item);
+            return index < 0 ? item : previewed[index];
+          }));
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setResults((current) => current.map((item) => imagePlaceholders.some((candidate) => candidate.id === item.id) ? { ...item, status: "error", error: message } : item));
+      } finally {
+        setWorkingCount((count) => Math.max(0, count - 1));
+      }
     }
-  }, [api, resultLimit, settings, onFocus]);
+
+    await videoPromise;
+    return finishedImages;
+  }, [api, enqueueVideoJob, resultLimit, settings, onFocus]);
 
   const reoptimise = useCallback(async (item: ResultItem, overrides: Partial<OptimisationPreset> = {}, sourceOverride?: string, exportOverrides: Partial<QuickCompressSettings> = {}) => {
-    if (!api || item.status === "working") return;
+    if (!api || item.status === "working" || item.kind === "video") return;
     const originalSource = item.originalSource || item.source;
     const source = sourceOverride || item.reencodeSource || originalSource;
     const effectiveSettings = { ...settings, preset: { ...settings.preset, ...overrides } };
     const smartCompression = effectiveSettings.preset.mode === "auto";
-    setWorking(true);
+    setWorkingCount((count) => count + 1);
     onFocus?.(item.id);
     setResults((current) => current.map((candidate) => candidate.id === item.id ? { ...candidate, smartCompression, status: "working", error: undefined } : candidate));
     try {
@@ -346,22 +642,55 @@ function useOptimiser(api: PicLiteBridge | undefined, settings: DesktopSettings,
       setResults((current) => current.map((candidate) => candidate.id === item.id ? { ...candidate, status: "error", error: message } : candidate));
       return false;
     } finally {
-      setWorking(false);
+      setWorkingCount((count) => Math.max(0, count - 1));
     }
   }, [api, settings, onFocus]);
 
+  const reoptimiseVideo = useCallback(async (item: ResultItem, overrides: Partial<VideoPreset> = {}) => {
+    if (!api || item.status === "working") return false;
+    const originalSource = item.originalSource || item.source;
+    const jobId = nextVideoJobId();
+    const snapshot: ResultItem = { ...item, history: undefined };
+    onFocus?.(item.id);
+    setResults((current) => current.map((candidate) => candidate.id === item.id ? {
+      ...candidate,
+      jobId,
+      status: "working",
+      videoProgress: undefined,
+      error: undefined,
+    } : candidate));
+    return enqueueVideoJob(item.id, jobId, originalSource, settings, {
+      format: item.videoFormat ?? settings.videoPreset.format,
+      scale: item.videoScale ?? settings.videoPreset.scale,
+      quality: item.editorQuality ?? settings.videoPreset.quality,
+      ...overrides,
+    }, snapshot);
+  }, [api, enqueueVideoJob, onFocus, settings]);
+
   const remove = useCallback((id: string) => setResults((current) => {
+    removedIdsRef.current.add(id);
     const target = current.find((item) => item.id === id);
-    if (target?.preview) URL.revokeObjectURL(target.preview);
+    if (target?.kind === "video" && target.status === "working" && target.jobId) {
+      cancelledJobsRef.current.add(target.jobId);
+      void api?.cancelVideoJob?.(target.jobId).catch(() => undefined);
+    }
+    revokePreview(target?.preview);
     return current.filter((item) => item.id !== id);
-  }), []);
+  }), [api]);
 
   const clear = useCallback(() => setResults((current) => {
-    current.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
+    current.forEach((item) => {
+      removedIdsRef.current.add(item.id);
+      if (item.kind === "video" && item.status === "working" && item.jobId) {
+        cancelledJobsRef.current.add(item.jobId);
+        void api?.cancelVideoJob?.(item.jobId).catch(() => undefined);
+      }
+      revokePreview(item.preview);
+    });
     return [];
-  }), []);
+  }), [api]);
 
-  return { results, setResults, optimise, reoptimise, remove, clear, working };
+  return { results, setResults, optimise, reoptimise, reoptimiseVideo, cancelVideo, remove, clear, working };
 }
 
 function useFloatingControlRegion(api: PicLiteBridge, ref: React.RefObject<HTMLButtonElement | null>, control: "click-through" | "collapse") {
@@ -448,7 +777,7 @@ function Brand({ compact = false }: { compact?: boolean }) {
 function DropSurface({ language, active, compact = false }: { language: Language; active: boolean; compact?: boolean }) {
   return <div className={`drop-surface ${active ? "active" : ""} ${compact ? "compact" : ""}`}>
     <span className="drop-rings"><i /><i /><i /></span>
-    {!compact && <><strong><T language={language} zh="拖到这里优化" en="Drop to optimise" /></strong><small><T language={language} zh="图片将在本机处理" en="Images stay on this device" /></small></>}
+    {!compact && <><strong><T language={language} zh="拖到这里优化" en="Drop to optimise" /></strong><small><T language={language} zh="图片与视频将在本机处理" en="Images & videos stay on this device" /></small></>}
   </div>;
 }
 
@@ -477,20 +806,21 @@ function ResultActions({ item, api, settings, notify, onDownscale, onWatermark, 
     if (!output) return;
     await runWithNotice(() => api.revealPath(output), tr(language, "已在文件夹中定位", "Shown in folder"));
   };
+  const isVideo = item.kind === "video";
   const actions: Record<FloatingAction, { title: string; icon: string; disabled?: boolean; independent?: boolean; run: () => void }> = {
     "clipboard-monitor": { title: clipboardMonitor.paused ? tr(language, "恢复剪贴板检测", "Resume clipboard monitoring") : tr(language, "临时关闭剪贴板检测", "Temporarily disable clipboard monitoring"), icon: clipboardMonitor.paused ? "clipboard-paused" : "clipboard", independent: true, run: clipboardMonitor.toggle },
-    cover: { title: tr(language,"按封面预设生成并压缩","Make and compress cover with saved preset"), icon: "image", disabled: !onCover, run: () => onCover?.() },
+    cover: { title: tr(language,"按封面预设生成并压缩","Make and compress cover with saved preset"), icon: "image", disabled: !onCover || isVideo, run: () => onCover?.() },
     quality: { title: tr(language,"调整压缩质量","Compression quality"), icon: "sliders", disabled:!onQuality, run:()=>onQuality?.() },
     save: { title: tr(language,"保存副本","Save copy"), icon: "save", disabled:!onSave, run:()=>onSave?.() },
     downscale: { title: tr(language, "再缩小一半", "Downscale by half again"), icon: "minus", run: onDownscale },
-    watermark: { title: tr(language, "按已保存参数添加水印", "Apply the saved watermark"), icon: "watermark", run: onWatermark },
+    watermark: { title: tr(language, "按已保存参数添加水印", "Apply the saved watermark"), icon: "watermark", disabled: isVideo, run: onWatermark },
     undo: { title: tr(language, "撤销上一次处理", "Undo last operation"), icon: "undo", disabled: !item.history?.length, run: onUndo },
-    copy: { title: tr(language, "兼容复制（用于不支持 WebP 粘贴的软件）", "Copy compatible image (for apps that cannot paste WebP)"), icon: "copy", run: () => void copy() },
+    copy: { title: tr(language, "兼容复制（用于不支持 WebP 粘贴的软件）", "Copy compatible image (for apps that cannot paste WebP)"), icon: "copy", disabled: isVideo, run: () => void copy() },
     "copy-file": { title: tr(language, "复制压缩文件（保留格式和大小）", "Copy compressed file (keep format and size)"), icon: "document", run: () => { const path = item.output; if (path) void runWithNotice(() => api.copyImagePath(path, true), tr(language, "已复制压缩文件", "Compressed file copied")); } },
-    preview: { title: tr(language, "在新窗口预览", "Open image in a new window"), icon: "eye", run: () => void preview() },
+    preview: { title: tr(language, isVideo ? "用默认播放器打开" : "在新窗口预览", isVideo ? "Open video in default player" : "Open image in a new window"), icon: "eye", run: () => void preview() },
     reveal: { title: tr(language, "在文件夹中显示", "Show in folder"), icon: "folder", run: () => void reveal() },
-    gallery: { title: tr(language, "打开图库", "Open library"), icon: "gallery", run: () => void runWithNotice(() => api.showGalleryWindow(), tr(language, "已打开图库", "Library opened")) },
-    upload: { title: tr(language, "上传图床并复制链接", "Upload and copy URL"), icon: "upload", run: onUpload },
+    gallery: { title: tr(language, "打开图库", "Open library"), icon: "gallery", disabled: isVideo, run: () => void runWithNotice(() => api.showGalleryWindow(), tr(language, "已打开图库", "Library opened")) },
+    upload: { title: tr(language, "上传图床并复制链接", "Upload and copy URL"), icon: "upload", disabled: isVideo, run: onUpload },
   };
   const configured = [...new Set(settings.floatingActions)].slice(0, 6);
   const ids = menu ? (Object.keys(actions) as FloatingAction[]).filter(id => !configured.includes(id)) : configured;
@@ -545,7 +875,7 @@ function resultFormat(item: ResultItem) {
   return extension === "jpg" ? "jpeg" : extension;
 }
 
-export function ResultCard({ item, api, settings, active, allowWindowDrag = true, notify, remove, select, downscale, watermark, undo, upload, cover, pageControl, updateFormat, process }: { item: ResultItem; api: PicLiteBridge; settings: DesktopSettings; active: boolean; allowWindowDrag?: boolean; notify?: (text: string, tone?: OperationFeedbackTone) => void; remove: () => void; select: () => void; downscale: () => void; watermark: () => void; undo: () => void; upload: () => void; cover?: () => void; pageControl?: React.ReactNode; updateFormat: (format: ImageFormat) => void; process?: (settings: Partial<OptimisationPreset>, source?: string) => Promise<void> }) {
+export function ResultCard({ item, api, settings, active, allowWindowDrag = true, notify, remove, select, downscale, watermark, undo, upload, cover, onCancel, pageControl, updateFormat, updateVideoFormat, process, processVideo }: { item: ResultItem; api: PicLiteBridge; settings: DesktopSettings; active: boolean; allowWindowDrag?: boolean; notify?: (text: string, tone?: OperationFeedbackTone) => void; remove: () => void; select: () => void; downscale: () => void; watermark: () => void; undo: () => void; upload: () => void; cover?: () => void; onCancel?: () => void; pageControl?: React.ReactNode; updateFormat: (format: ImageFormat) => void; updateVideoFormat?: (format: VideoOutputFormat) => void; process?: (settings: Partial<OptimisationPreset>, source?: string) => Promise<void>; processVideo?: (quality: number, format: VideoOutputFormat) => Promise<void> }) {
   const [focusInside, setFocusInside] = useState(false);
   const cardRoot = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -565,6 +895,7 @@ export function ResultCard({ item, api, settings, active, allowWindowDrag = true
   const saved = percentage(item);
   const tone = useFloatingTone(item.preview);
   const format = resultFormat(item);
+  const isVideo = item.kind === "video";
   const feedback = notify || (() => undefined);
   const actionProps = {item, api, settings, notify: feedback, onDownscale: downscale, onWatermark: watermark, onUndo: undo, onUpload: upload, onCover: cover};
   const startWindowDrag = (event: React.PointerEvent<HTMLElement>) => {
@@ -575,19 +906,35 @@ export function ResultCard({ item, api, settings, active, allowWindowDrag = true
     event.stopPropagation();
     void api.startDragging();
   };
+  const videoPercent = item.videoProgress ? Math.max(0, Math.min(100, item.videoProgress.percent)) : 0;
+  const hasDeterminateProgress = isVideo && item.videoProgress?.stage === "encoding" && videoPercent > 0;
+  const dimensionSummary = isVideo
+    ? [
+        item.width && item.height ? `${item.width.toLocaleString()} × ${item.height.toLocaleString()}` : "",
+        item.durationSecs ? formatDuration(item.durationSecs) : "",
+      ].filter(Boolean).join(" · ")
+    : item.width && item.height ? `${item.width.toLocaleString()} × ${item.height.toLocaleString()}` : "";
   const preview = (controls: {quality:()=>void;save:()=>void}) => <div className="result-preview">
-    {!item.preview && <Icon name={item.status === "working" ? "spark" : "image"} />}
+    {!item.preview && <Icon name={item.status === "working" ? (isVideo ? "video" : "spark") : (isVideo ? "video" : "image")} />}
     <div className="result-overlay">
-      {item.status === "working" ? <><span className="result-state">{item.smartCompression ? <T language={settings.language} zh="正在智能选择最优结果…" en="Choosing the best result…" /> : <T language={settings.language} zh="正在按自定义设置压缩…" en="Compressing with custom settings…" />}</span><div className="progress"><i /></div></> : item.error ? <span className="result-error">{item.error}</span> : <>
+      {item.status === "working" ? (
+        isVideo ? <>
+          <span className="result-state">{videoProgressLabel(settings.language, item.videoProgress)}</span>
+          <div className={`progress ${hasDeterminateProgress ? "determinate" : ""}`}>
+            <i style={hasDeterminateProgress ? { width: `${Math.max(4, videoPercent)}%` } : undefined} />
+          </div>
+          {onCancel && <button type="button" className="result-cancel-button" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onCancel(); }}><T language={settings.language} zh="取消" en="Cancel" /></button>}
+        </> : <><span className="result-state">{item.smartCompression ? <T language={settings.language} zh="正在智能选择最优结果…" en="Choosing the best result…" /> : <T language={settings.language} zh="正在按自定义设置压缩…" en="Compressing with custom settings…" />}</span><div className="progress"><i /></div></>
+      ) : item.error ? <span className="result-error">{item.error}</span> : <>
         {saved != null && <em className={`result-saving ${saved < 0 ? "bad" : ""}`}>{saved > 0 ? `−${saved}%` : saved === 0 ? "0%" : `+${Math.abs(saved)}%`}</em>}
         <div className="result-metrics"><b>{formatBytes(item.originalBytes)}</b><span>→</span><b>{formatBytes(item.outputBytes)}</b></div>
-        {item.width && item.height ? <small className="result-dimensions">{item.width.toLocaleString()} × {item.height.toLocaleString()}</small> : null}
+        {dimensionSummary ? <small className="result-dimensions">{dimensionSummary}</small> : null}
       </>}
     </div>
     {item.status === "done" && <div className="result-hover-actions"><ResultActions {...actionProps} onQuality={controls.quality} onSave={controls.save} /></div>}
   </div>;
-  return <article {...controlsInteraction} data-image-tone={tone} className={`result-card integrated-result-card ${settings.floatingLayout} ${item.status} ${active ? "active" : ""}`} style={{"--floating-radius": `${floatingRadius(settings.floatingCornerRadius)}px`} as React.CSSProperties} onPointerDownCapture={allowWindowDrag ? startWindowDrag : undefined} onClick={select}>
-    <FloatingResultEditor onCover={cover} pageControl={pageControl} key={item.output || item.id} api={api} path={item.output} preview={item.preview} width={item.width} height={item.height} filename={fileName(item.output || item.source)} language={settings.language} format={item.formatChoice === "auto" ? "keep" : format} quality={item.editorQuality ?? (settings.preset.quality || 86)} disabled={item.status !== "done"} dismiss={remove} renderPreview={preview} renderMenu={controls=><ResultActions {...actionProps} onQuality={controls.quality} onSave={controls.save} menu />} process={process} updateFormat={updateFormat} notify={feedback} />
+  return <article {...controlsInteraction} data-image-tone={tone} className={`result-card integrated-result-card ${settings.floatingLayout} ${item.status} ${isVideo ? "is-video" : ""} ${active ? "active" : ""}`} style={{"--floating-radius": `${floatingRadius(settings.floatingCornerRadius)}px`} as React.CSSProperties} onPointerDownCapture={allowWindowDrag ? startWindowDrag : undefined} onClick={select}>
+    <FloatingResultEditor mediaKind={isVideo ? "video" : "image"} videoFormat={item.videoFormat || "keep"} onCover={isVideo ? undefined : cover} pageControl={pageControl} key={item.output || item.id} api={api} path={item.output} preview={item.preview} width={item.width} height={item.height} filename={fileName(item.output || item.source)} language={settings.language} format={item.formatChoice === "auto" ? "keep" : format} quality={isVideo ? (item.editorQuality ?? settings.videoPreset.quality) : (item.editorQuality ?? (settings.preset.quality || 86))} disabled={item.status !== "done"} dismiss={remove} renderPreview={preview} renderMenu={controls=><ResultActions {...actionProps} onQuality={controls.quality} onSave={controls.save} menu />} process={isVideo ? undefined : process} processVideo={isVideo ? processVideo : undefined} updateFormat={updateFormat} updateVideoFormat={isVideo ? updateVideoFormat : undefined} notify={feedback} />
   </article>;
 }
 
@@ -639,7 +986,7 @@ export function FloatingResults({ api }: { api: PicLiteBridge }) {
     const detail = error instanceof Error ? error.message : String(error);
     showOperationNotice(tr(settings.language, `压缩已完成，自动复制失败：${detail}`, `Compression finished; automatic copy failed: ${detail}`), "error");
   }, [settings.language, showOperationNotice]);
-  const { results, setResults, optimise, reoptimise, remove, clear, working } = useOptimiser(api, settings, setSelectedId, copyFailed);
+  const { results, setResults, optimise, reoptimise, reoptimiseVideo, cancelVideo, remove, clear, working } = useOptimiser(api, settings, setSelectedId, copyFailed);
 
   useEffect(() => () => {
     if (operationNoticeTimer.current) window.clearTimeout(operationNoticeTimer.current);
@@ -658,13 +1005,15 @@ export function FloatingResults({ api }: { api: PicLiteBridge }) {
   const chooseLocalImages = async () => {
     if (settings.floatingClickThrough) return;
     try {
-      const images = await api.selectImages();
-      if (images.length) await optimise(images.map((image) => image.path));
+      const paths = api.selectMediaPaths
+        ? await api.selectMediaPaths()
+        : (await api.selectImages()).map((image) => image.path);
+      if (paths.length) await optimise(paths);
     } catch (error) {
       showOperationNotice(String(error), "error");
     }
   };
-  const addLocalImagesLabel = tr(settings.language, "选择本地图片", "Choose local images");
+  const addLocalImagesLabel = tr(settings.language, "选择本地图片或视频", "Choose local images or videos");
   const addLocalImages = <button type="button" title={addLocalImagesLabel} aria-label={addLocalImagesLabel} disabled={settings.floatingClickThrough} onPointerDown={(event) => event.stopPropagation()} onClick={() => void chooseLocalImages()}><Icon name="plus" /></button>;
 
   useEffect(() => {
@@ -705,9 +1054,13 @@ export function FloatingResults({ api }: { api: PicLiteBridge }) {
     if (event.type === "drop" && event.paths?.length) void optimise(event.paths);
   }), [api, optimise]);
   const handleClipboardPaths = useCallback((paths: string[]) => {
-    if (!settings.clipboardOptimiser || !settings.clipboardImageFiles || settings.pauseAutomaticOptimisations) return;
-    void api.showDropzoneWindow().then(() => optimise(paths));
-  }, [api, optimise, settings.clipboardImageFiles, settings.clipboardOptimiser, settings.pauseAutomaticOptimisations]);
+    if (!settings.clipboardOptimiser || settings.pauseAutomaticOptimisations) return;
+    const allowed = paths.filter((path) =>
+      isVideoPath(path) ? settings.clipboardVideoEnabled : settings.clipboardImageFiles,
+    );
+    if (!allowed.length) return;
+    void api.showDropzoneWindow().then(() => optimise(allowed));
+  }, [api, optimise, settings.clipboardImageFiles, settings.clipboardOptimiser, settings.clipboardVideoEnabled, settings.pauseAutomaticOptimisations]);
   const handleClipboardImage = useCallback((data: Uint8Array, metadata?: ClipboardImageMetadata) => {
     if (!settings.clipboardOptimiser || !settings.clipboardImageData || settings.pauseAutomaticOptimisations) return;
     void api.cacheImageData(data, clipboardImageFile(data, metadata).name).then((path) => api.showDropzoneWindow().then(() => optimise([path])));
@@ -725,8 +1078,10 @@ export function FloatingResults({ api }: { api: PicLiteBridge }) {
   }, [api, handleClipboardImage, handleClipboardPaths]);
   useEffect(() => api.onWatcherEvent((event) => {
     if (event.type !== "success" || !event.file || !event.output) return;
+    const video = isVideoPath(event.output) || isVideoPath(event.file);
     const item: ResultItem = {
       id: `watch-${event.time}-${event.output}`,
+      kind: video ? "video" : "image",
       source: event.file,
       output: event.output,
       originalBytes: event.originalBytes,
@@ -736,8 +1091,23 @@ export function FloatingResults({ api }: { api: PicLiteBridge }) {
       status: "done",
     };
     const arrival=++watcherArrival.current;
-    void attachPreviews([item], api).then((items) => {setResults((current) => [...items, ...current]);if(arrival===watcherArrival.current)setSelectedId(item.id);});
-  }), [api, setResults]);
+    const maxFloating = Math.max(1, Math.min(20, settings.floatingMaxResults || 5));
+    if (video) {
+      void (api.probeVideo ? api.probeVideo(event.output, settings.customFfmpegPath).catch(() => null) : Promise.resolve(null)).then((probe) => {
+        const enriched: ResultItem = probe ? {
+          ...item,
+          preview: probe.thumbnailDataUrl,
+          width: probe.width || item.width,
+          height: probe.height || item.height,
+          durationSecs: probe.durationSecs || item.durationSecs,
+        } : item;
+        setResults((current) => [enriched, ...current].slice(0, maxFloating));
+        if (arrival === watcherArrival.current) setSelectedId(item.id);
+      });
+      return;
+    }
+    void attachPreviews([item], api).then((items) => {setResults((current) => [...items, ...current].slice(0, maxFloating));if(arrival===watcherArrival.current)setSelectedId(item.id);});
+  }), [api, setResults, settings.customFfmpegPath, settings.floatingMaxResults]);
   const checkUpdates = useCallback(async (showResult: boolean) => {
     try {
       const info = await api.checkForUpdates();
@@ -753,6 +1123,10 @@ export function FloatingResults({ api }: { api: PicLiteBridge }) {
   }, [api, settings.language]);
   const uploadResult = useCallback(async (item: ResultItem) => {
     if (!item.output) return;
+    if (item.kind === "video") {
+      setUpdateNotice({ text: tr(settings.language, "暂不支持将视频上传到图床", "Image-host upload is not available for videos") });
+      return;
+    }
     try {
       const profile = await api.loadUploadProfile();
       if (!profile) { setUpdateNotice({ text: tr(settings.language, "请先在设置中保存图床配置", "Save an image-host profile in Settings first") }); await api.showPreferencesWindow(); return; }
@@ -789,19 +1163,27 @@ export function FloatingResults({ api }: { api: PicLiteBridge }) {
       return;
     }
     if (action !== "optimise_clipboard" && action !== "optimise_clipboard_aggressive" && action !== "downscale_clipboard") return;
-    void api.readClipboardImage().then(async (image) => {
-      const clipboardPaths = image ? [] : await api.readClipboardPaths();
+    void api.readClipboardPaths().then(async (clipboardPaths) => {
+      const image = clipboardPaths.length ? null : await api.readClipboardImage();
       if (!image && !clipboardPaths.length) return;
-      const paths = image ? [await api.cacheImageData(image.data, clipboardImageFile(image.data, image).name)] : clipboardPaths;
+      const paths = clipboardPaths.length
+        ? clipboardPaths
+        : [await api.cacheImageData(image!.data, clipboardImageFile(image!.data, image!).name)];
+      const hasImages = Boolean(image) || supportedImagePaths(paths).length > 0;
       const overrides: Partial<OptimisationPreset> = action === "optimise_clipboard_aggressive"
         ? { mode: "manual", quality: 45 }
         : action === "downscale_clipboard"
           ? { mode: "manual", scale: Math.max(10, Math.round(settings.preset.scale / 2)) }
           : {};
-      if (Object.keys(overrides).length) setSettings((current) => ({ ...current, preset: { ...current.preset, ...overrides } }));
-      await optimise(paths, false, overrides);
+      const videoOverrides: Partial<VideoPreset> = action === "optimise_clipboard_aggressive"
+        ? { mode: "smaller", quality: 55 }
+        : action === "downscale_clipboard"
+          ? { mode: "manual", scale: Math.max(25, Math.round(settings.videoPreset.scale / 2)), preventLarger: false }
+          : {};
+      if (hasImages && Object.keys(overrides).length) setSettings((current) => ({ ...current, preset: { ...current.preset, ...overrides } }));
+      await optimise(paths, false, overrides, videoOverrides);
     });
-  }), [api, checkUpdates, optimise, results, selectedId, setSettings, settings.preset.scale, uploadResult]);
+  }), [api, checkUpdates, optimise, results, selectedId, setSettings, settings.preset.scale, settings.videoPreset.scale, uploadResult]);
   const [editorInteracting, setEditorInteracting] = useState(false);
   const [pointerInside, setPointerInside] = useState(false);
   const [focusInside, setFocusInside] = useState(false);
@@ -841,7 +1223,7 @@ export function FloatingResults({ api }: { api: PicLiteBridge }) {
   const undo = (item: ResultItem) => setResults((current) => current.map((candidate) => {
     if (candidate.id !== item.id || !candidate.history?.length) return candidate;
     const restored = candidate.history[candidate.history.length - 1];
-    if (candidate.preview && candidate.preview !== restored.preview) URL.revokeObjectURL(candidate.preview);
+    if (candidate.preview && candidate.preview !== restored.preview) revokePreview(candidate.preview);
     return { ...restored, history: candidate.history.slice(0, -1) };
   }));
   const applySavedWatermark = async (item: ResultItem) => {
@@ -959,7 +1341,14 @@ export function FloatingResults({ api }: { api: PicLiteBridge }) {
     </section> : <>
       <div className="floating-list list">{results.map((item) => {
         const active = currentResult?.id === item.id;
-        return <div className="floating-result-slot" key={item.id} data-result-id={item.id}><ResultCard item={item} api={api} settings={settings} active={active} allowWindowDrag notify={showOperationNotice} select={() => setSelectedId(item.id)} remove={() => remove(item.id)} downscale={() => void reoptimise(item, { mode: "manual", scale: 50, preventLarger: false }, item.output || item.source)} watermark={() => void applySavedWatermark(item)} upload={() => void uploadResult(item)} cover={() => void applyCover(item)} pageControl={<button className="floating-result-next" title={tr(settings.language,"下一张结果","Next result")} aria-label={tr(settings.language,"下一张结果","Next result")} disabled={results.length < 2} onClick={event => { event.stopPropagation(); rotateResults(item.id); }}>{results.findIndex(result=>result.id===item.id)+1}/{results.length}</button>} undo={() => { undo(item); showOperationNotice(tr(settings.language, "已撤销上一次处理", "Last operation undone")); }} updateFormat={(format) => void updateFormat(item, format)} process={async (overrides, source) => { await reoptimise(item, overrides, source || item.reencodeSource || item.output); }} /></div>;
+        return <div className="floating-result-slot" key={item.id} data-result-id={item.id}><ResultCard item={item} api={api} settings={settings} active={active} allowWindowDrag notify={showOperationNotice} select={() => setSelectedId(item.id)} remove={() => remove(item.id)} downscale={() => {
+          if (item.kind === "video") {
+            const nextScale = Math.max(10, Math.round((item.videoScale || 100) / 2));
+            void reoptimiseVideo(item, { mode: "manual", scale: nextScale, preventLarger: false });
+          } else {
+            void reoptimise(item, { mode: "manual", scale: 50, preventLarger: false }, item.output || item.source);
+          }
+        }} watermark={() => void applySavedWatermark(item)} upload={() => void uploadResult(item)} cover={() => void applyCover(item)} onCancel={item.kind === "video" ? () => { cancelVideo(item); showOperationNotice(tr(settings.language, "正在取消视频压缩…", "Cancelling video compression…")); } : undefined} pageControl={<button className="floating-result-next" title={tr(settings.language,"下一张结果","Next result")} aria-label={tr(settings.language,"下一张结果","Next result")} disabled={results.length < 2} onClick={event => { event.stopPropagation(); rotateResults(item.id); }}>{results.findIndex(result=>result.id===item.id)+1}/{results.length}</button>} undo={() => { undo(item); showOperationNotice(tr(settings.language, "已撤销上一次处理", "Last operation undone")); }} updateFormat={(format) => void updateFormat(item, format)} updateVideoFormat={(format) => { const hasCustomQuality = item.editorQuality != null && item.editorQuality !== settings.videoPreset.quality; void reoptimiseVideo(item, hasCustomQuality ? { mode: "manual", quality: item.editorQuality, targetSizeMb: 0, format, preventLarger: format === "keep" } : { format, preventLarger: format === "keep" }); }} process={async (overrides, source) => { await reoptimise(item, overrides, source || item.reencodeSource || item.output); }} processVideo={async (quality, format) => { await reoptimiseVideo(item, { mode: "manual", quality, format, targetSizeMb: 0, preventLarger: false }); }} /></div>;
       })}</div>
       <footer className="floating-footer" onPointerDown={startEmptyWindowDrag}>
         <button className={`automatic-badge mode-${smartCompressionEnabled ? "auto" : "custom"} ${operationNotice ? `operation-${operationNotice.tone}` : updateNotice ? "has-notice" : ""}`} title={compressionNotice || tr(settings.language, smartCompressionEnabled ? "点击切换为自定义压缩" : "点击切换为智能压缩", smartCompressionEnabled ? "Switch to custom compression" : "Switch to smart compression")} aria-live="polite" aria-pressed={smartCompressionEnabled} aria-disabled={Boolean(compressionNotice) && !updateNoticeActive} onClick={toggleCompressionMode}><Icon name={operationNotice ? operationNotice.tone === "success" ? "check" : "info" : updateNotice ? "info" : smartCompressionEnabled ? "spark" : "sliders"} /><span>{compressionNotice || (smartCompressionEnabled ? <T language={settings.language} zh="智能压缩" en="Smart compression" /> : <T language={settings.language} zh="自定义压缩" en="Custom compression" />)}</span></button>
@@ -974,7 +1363,7 @@ function BatchOptimiser({ api }: { api: PicLiteBridge }) {
   const [settings] = useDesktopSettings();
   const [copyError, setCopyError] = useState<string | null>(null);
   const copyFailed = useCallback((error: unknown) => setCopyError(tr(settings.language, `压缩已完成，自动复制失败：${String(error)}`, `Compression finished; automatic copy failed: ${String(error)}`)), [settings.language]);
-  const { results, optimise, remove, clear, working } = useOptimiser(api, settings, undefined, copyFailed);
+  const { results, optimise, cancelVideo, remove, clear, working } = useOptimiser(api, settings, undefined, copyFailed, Number.POSITIVE_INFINITY);
   const [dragging, setDragging] = useState(false);
   useEffect(() => api.onFileDrop((event) => {
     setDragging(event.type === "over");
@@ -985,30 +1374,32 @@ function BatchOptimiser({ api }: { api: PicLiteBridge }) {
     if (action === "dropzone") void api.showDropzoneWindow();
   }), [api]);
   const choose = async () => {
-    const files = await api.selectImages();
-    await optimise(files.map((file) => file.path));
+    const paths = api.selectMediaPaths
+      ? await api.selectMediaPaths()
+      : (await api.selectImages()).map((file) => file.path);
+    if (paths.length) await optimise(paths);
   };
   return <main className="batch-window">
     <header className="batch-toolbar"><Brand /><div className="window-title"><T language={settings.language} zh="批量优化器" en="Batch optimiser" /></div><div className="toolbar-actions"><button title={tr(settings.language, "设置", "Settings")} onClick={() => void api.showPreferencesWindow()}><Icon name="gear" /></button></div></header>
     {copyError && <p role="alert">{copyError}</p>}
     <section className={`batch-drop ${dragging ? "active" : ""}`} onDoubleClick={() => void choose()}>
       <DropSurface language={settings.language} active={dragging} />
-      <button className="primary" onClick={() => void choose()}><Icon name="plus" /><T language={settings.language} zh="选择图片" en="Choose images" /></button>
+      <button className="primary" onClick={() => void choose()}><Icon name="plus" /><T language={settings.language} zh="选择图片或视频" en="Choose images or videos" /></button>
     </section>
     <section className="batch-table">
       <header><span><T language={settings.language} zh="文件" en="File" /></span><span><T language={settings.language} zh="原始" en="Original" /></span><span><T language={settings.language} zh="结果" en="Result" /></span><span><T language={settings.language} zh="节省" en="Saved" /></span><span /></header>
-      {!results.length ? <div className="batch-empty"><Icon name="image" /><T language={settings.language} zh="拖入图片或点击“选择图片”开始" en="Drop images or choose files to begin" /></div> : results.map((item) => <div className="batch-row" key={item.id}>
-        <span className="batch-name">{item.preview ? <img src={item.preview} alt="" /> : <Icon name="image" />}<span><strong>{fileName(item.source)}</strong><small>{item.status === "working" ? tr(settings.language, "正在优化", "Optimising") : item.error || fileName(item.output || "")}</small></span></span>
-        <span>{formatBytes(item.originalBytes)}</span><span>{formatBytes(item.outputBytes)}</span><span className="saved">{percentage(item) == null ? "—" : `${percentage(item)}%`}</span><span className="row-actions"><button disabled={!item.output} title={tr(settings.language, "显示文件", "Reveal")} onClick={() => item.output && void api.revealPath(item.output)}><Icon name="folder" /></button><button title={tr(settings.language, "移除", "Remove")} onClick={() => remove(item.id)}><Icon name="close" /></button></span>
+      {!results.length ? <div className="batch-empty"><Icon name="image" /><T language={settings.language} zh="拖入图片或视频开始" en="Drop images or videos to begin" /></div> : results.map((item) => <div className="batch-row" key={item.id}>
+        <span className="batch-name">{item.preview ? <img src={item.preview} alt="" /> : <Icon name={item.kind === "video" ? "video" : "image"} />}<span><strong>{fileName(item.source)}</strong><small>{item.status === "working" ? (item.kind === "video" ? videoProgressLabel(settings.language, item.videoProgress) : tr(settings.language, "正在优化", "Optimising")) : item.error || fileName(item.output || "")}</small></span></span>
+        <span>{formatBytes(item.originalBytes)}</span><span>{formatBytes(item.outputBytes)}</span><span className="saved">{percentage(item) == null ? "—" : `${percentage(item)}%`}</span><span className="row-actions">{item.kind === "video" && item.status === "working" ? <button title={tr(settings.language, "取消", "Cancel")} onClick={() => cancelVideo(item)}><Icon name="stop" /></button> : <button disabled={!item.output} title={tr(settings.language, "显示文件", "Reveal")} onClick={() => item.output && void api.revealPath(item.output)}><Icon name="folder" /></button>}<button title={tr(settings.language, "移除", "Remove")} onClick={() => remove(item.id)}><Icon name="close" /></button></span>
       </div>)}
     </section>
     <footer className="batch-status"><span>{working ? tr(settings.language, "正在处理…", "Working…") : tr(settings.language, `完成 ${results.filter((item) => item.status === "done").length} / ${results.length}`, `Done ${results.filter((item) => item.status === "done").length} / ${results.length}`)}</span><div className="progress"><i style={{ width: results.length ? `${results.filter((item) => item.status !== "working").length / results.length * 100}%` : "0%" }} /></div><button disabled={!results.length} onClick={clear}><T language={settings.language} zh="停止并清空" en="Stop and clear" /></button></footer>
   </main>;
 }
 
-type SettingsSection = "general" | "workbench" | "clipboard" | "files" | "images" | "dropzone" | "zones" | "floating" | "hosting" | "plugins" | "shortcuts" | "about" | "sponsor";
+type SettingsSection = "general" | "workbench" | "clipboard" | "files" | "images" | "video" | "dropzone" | "zones" | "floating" | "hosting" | "plugins" | "shortcuts" | "about" | "sponsor";
 
-const SETTINGS_SECTIONS = new Set<SettingsSection>(["general", "workbench", "clipboard", "files", "images", "dropzone", "zones", "floating", "hosting", "plugins", "shortcuts", "about", "sponsor"]);
+const SETTINGS_SECTIONS = new Set<SettingsSection>(["general", "workbench", "clipboard", "files", "images", "video", "dropzone", "zones", "floating", "hosting", "plugins", "shortcuts", "about", "sponsor"]);
 
 const MAIN_DESKTOP_PREFERENCES_KEY = "piclite.desktopPreferences.v1";
 type WorkbenchFileSettings = { exportPackaging: "individual" | "zip"; exportMode: "same-folder" | "fixed-folder" | "overwrite"; exportSuffix: string; exportFolder: string; renameTemplate: string; confirmOverwrite: boolean };
@@ -1029,6 +1420,7 @@ const settingsNav: Array<{ id: SettingsSection; icon: string; zh: string; en: st
   { id: "general", icon: "gear", zh: "外观与通用", en: "Appearance & General" },
   { id: "workbench", icon: "folder", zh: "导出与文件", en: "Export & Files", group: "workbench" },
   { id: "images", icon: "image", zh: "压缩规则", en: "Compression Rules", group: "floating" },
+  { id: "video", icon: "video", zh: "视频压缩", en: "Video" },
   { id: "files", icon: "folder", zh: "文件保存", en: "File Saving" },
   { id: "clipboard", icon: "clipboard", zh: "剪贴板", en: "Clipboard" },
   { id: "dropzone", icon: "drop", zh: "拖放区", en: "Drop Zone" },
@@ -1094,9 +1486,38 @@ function Preferences({ api }: { api: PicLiteBridge }) {
   const [pluginStatus, setPluginStatus] = useState("");
   const [uploadProfile, setUploadProfile] = useState<StoredUploadProfile>({ provider: "webdav", endpoint: "", bucket: "", region: "auto", accessKey: "", username: "", port: 22, remotePath: "piclite", publicBaseUrl: "", keyPath: "", pathStyle: true, secret: "" });
   const [uploadSaved, setUploadSaved] = useState("");
+  const [ffmpegStatus, setFfmpegStatus] = useState<FfmpegStatus | null>(null);
+  const [checkingFfmpeg, setCheckingFfmpeg] = useState(false);
   const language = settings.language;
   const patch = <K extends keyof DesktopSettings>(key: K, value: DesktopSettings[K]) => setSettings((current) => ({ ...current, [key]: value }));
   const patchPreset = (value: Partial<DesktopSettings["preset"]>) => setSettings((current) => ({ ...current, preset: { ...current.preset, ...value } }));
+  const patchVideoPreset = (value: Partial<VideoPreset>) => setSettings((current) => ({ ...current, videoPreset: { ...current.videoPreset, ...value } }));
+  const refreshFfmpeg = useCallback(async (customPath?: string, forceRefresh = false) => {
+    if (!api.getFfmpegStatus) {
+      setFfmpegStatus({ available: false, hwEncoders: [], error: tr(language, "当前环境不支持 FFmpeg 检测", "FFmpeg detection is unavailable here") });
+      return;
+    }
+    setCheckingFfmpeg(true);
+    try {
+      const status = await api.getFfmpegStatus(customPath, forceRefresh);
+      if (status && typeof status === "object") {
+        setFfmpegStatus({
+          available: Boolean(status.available),
+          ffmpegPath: status.ffmpegPath,
+          ffprobePath: status.ffprobePath,
+          version: status.version,
+          hwEncoders: Array.isArray(status.hwEncoders) ? status.hwEncoders : [],
+          error: status.error,
+        });
+      } else {
+        setFfmpegStatus({ available: false, hwEncoders: [], error: tr(language, "未检测到 FFmpeg", "FFmpeg not detected") });
+      }
+    } catch (error) {
+      setFfmpegStatus({ available: false, hwEncoders: [], error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setCheckingFfmpeg(false);
+    }
+  }, [api, language]);
   const patchWorkbenchFiles = (value: Partial<WorkbenchFileSettings>) => setWorkbenchFiles((current) => {
     const next = { ...current, ...value };
     const existing = (() => { try { return JSON.parse(localStorage.getItem(MAIN_DESKTOP_PREFERENCES_KEY) || "{}"); } catch { return {}; } })();
@@ -1112,9 +1533,18 @@ function Preferences({ api }: { api: PicLiteBridge }) {
       clipboardWatcherEnabled: settings.clipboardOptimiser,
       clipboardExcludeOffice: settings.clipboardExcludeOffice,
       clipboardExcludedApps: settings.clipboardExcludedApps,
+      clipboardVideoEnabled: settings.clipboardVideoEnabled,
+      clipboardVideoMaxMb: settings.clipboardVideoMaxMb,
+      customFfmpegPath: settings.customFfmpegPath.trim() || undefined,
+      videoPreset: settings.videoPreset,
       language: settings.language,
     });
-  }, [api, settings.appearance, settings.clipboardOptimiser, settings.clipboardExcludeOffice, settings.clipboardExcludedApps, settings.language, settings.showInTaskbarDock]);
+  }, [api, settings.appearance, settings.clipboardOptimiser, settings.clipboardExcludeOffice, settings.clipboardExcludedApps, settings.clipboardVideoEnabled, settings.clipboardVideoMaxMb, settings.customFfmpegPath, settings.language, settings.showInTaskbarDock, settings.videoPreset]);
+  useEffect(() => {
+    if (section !== "video") return;
+    const timer = window.setTimeout(() => void refreshFfmpeg(settings.customFfmpegPath), 0);
+    return () => window.clearTimeout(timer);
+  }, [section, refreshFfmpeg]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void api.configureFloatingBehavior(settings.floatingCorner, settings.floatingClickThrough).catch(() => undefined); }, [api, settings.floatingCorner, settings.floatingClickThrough]);
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -1345,6 +1775,8 @@ function Preferences({ api }: { api: PicLiteBridge }) {
         <ClipboardSourceControls language={language} office={settings.clipboardExcludeOffice} apps={settings.clipboardExcludedApps} onOfficeChange={value => patch("clipboardExcludeOffice", value)} onAppsChange={apps => patch("clipboardExcludedApps", apps)} />
         <SettingsRow title={<T language={language} zh="图片数据" en="Image data" />} note={<T language={language} zh="截图和从应用中复制的像素数据" en="Screenshots and pixels copied from applications" />}><Switch label="image data" checked={settings.clipboardImageData} onChange={(value) => patch("clipboardImageData", value)} /></SettingsRow>
         <SettingsRow title={<T language={language} zh="图片文件" en="Image files" />} note={<T language={language} zh="从文件管理器复制的图片路径" en="Image paths copied from the file manager" />}><Switch label="files" checked={settings.clipboardImageFiles} onChange={(value) => patch("clipboardImageFiles", value)} /></SettingsRow>
+        <SettingsRow title={<T language={language} zh="优化复制的视频文件" en="Optimise copied video files" />} note={<T language={language} zh="从文件管理器复制视频后自动压缩（默认关闭，避免意外耗时转码）" en="Automatically compress videos copied from the file manager (off by default)" />}><Switch label={tr(language, "优化复制的视频文件", "Optimise copied video files")} checked={settings.clipboardVideoEnabled} onChange={(value) => patch("clipboardVideoEnabled", value)} /></SettingsRow>
+        <SettingsRow title={<T language={language} zh="剪贴板视频体积上限" en="Max clipboard video size" />} note={<T language={language} zh="超过该大小的复制视频会自动跳过" en="Copied videos larger than this limit are skipped automatically" />}><span className="number-field"><input aria-label={tr(language, "剪贴板视频体积上限", "Max clipboard video size (MB)")} type="number" min="1" max="10240" value={settings.clipboardVideoMaxMb} onChange={(event) => patch("clipboardVideoMaxMb", Math.max(1, Math.min(10240, Math.round(Number(event.target.value) || 200))))} /> MB</span></SettingsRow>
         <SettingsRow title={<T language={language} zh="保留所有剪贴板结果" en="Keep all clipboard results" />} note={<T language={language} zh="每次复制生成独立结果，不替换上一次" en="Append each result instead of replacing the previous one" />}><Switch label="keep" checked={settings.keepClipboardResults} onChange={(value) => patch("keepClipboardResults", value)} /></SettingsRow>
       </SettingsCard>}
       {section === "files" && <><SettingsCard title={<T language={language} zh="悬浮窗文件保存" en="Floating window file saving" />} note={<T language={language} zh="只控制剪贴板、拖放区和悬浮结果生成的文件" en="Controls files created by clipboard, drop zone and floating results only" />}>
@@ -1368,7 +1800,63 @@ function Preferences({ api }: { api: PicLiteBridge }) {
           <SettingsRow title={<T language={language} zh="目标文件大小" en="Target file size" />} note={<T language={language} zh="设为 0 时静态图不限，智能动图默认目标 500 KB；可手动指定上限，动图会适当缩小和抽帧" en="0 leaves static images unlimited; smart animations target 500 KB. A custom limit overrides this and can resize and thin animation frames" />}><span className="number-field"><input type="number" min="0" max="102400" value={settings.preset.targetSizeKb} onChange={(event) => patchPreset({ targetSizeKb: Math.max(0, Math.min(102400, Number(event.target.value) || 0)) })} /> KB</span></SettingsRow>
         </SettingsCard>
       </>}
-      {section === "dropzone" && <SettingsCard title={<T language={language} zh="拖放区" en="Drop zone" />} note={<T language={language} zh="把图片拖入悬浮结果窗口即可优化" en="Drop images into the floating results window to optimise them" />}>
+      {section === "video" && <>
+        <SettingsCard title={<T language={language} zh="FFmpeg 引擎" en="FFmpeg engine" />} note={<T language={language} zh="视频压缩完全在本机通过 FFmpeg 执行，支持 MP4、MOV、MKV、WebM、M4V 与 AVI" en="Video compression runs locally via FFmpeg for MP4, MOV, MKV, WebM, M4V and AVI" />}>
+          <div className="video-status-banner">
+            <div className="video-status-main">
+              <span className={`video-status-badge ${checkingFfmpeg ? "checking" : ffmpegStatus?.available ? "ready" : "missing"}`}>
+                {checkingFfmpeg
+                  ? tr(language, "检测中…", "Checking…")
+                  : ffmpegStatus?.available
+                    ? tr(language, "FFmpeg 已就绪", "FFmpeg ready")
+                    : tr(language, "未检测到 FFmpeg", "FFmpeg not found")}
+              </span>
+              {ffmpegStatus?.version && <small className="video-version-text">{ffmpegStatus.version}</small>}
+              {ffmpegStatus?.ffmpegPath && <code className="video-path-text" title={ffmpegStatus.ffmpegPath}>{ffmpegStatus.ffmpegPath}</code>}
+              {!ffmpegStatus?.available && !checkingFfmpeg && ffmpegStatus?.error && <small className="video-error-text">{ffmpegStatus.error}</small>}
+            </div>
+            <button type="button" className="settings-button" disabled={checkingFfmpeg} onClick={() => void refreshFfmpeg(settings.customFfmpegPath, true)}><T language={language} zh="重新检测" en="Refresh" /></button>
+          </div>
+          <SettingsRow title={<T language={language} zh="已检测硬件编码器" en="Detected GPU encoders" />} note={<T language={language} zh="启用硬件加速时自动选用可用 GPU 编码器，失败时回退至 CPU" en="Used automatically when hardware acceleration is on; falls back to CPU if needed" />}>
+            <div className="video-hw-chips">
+              {ffmpegStatus?.hwEncoders?.length
+                ? ffmpegStatus.hwEncoders.map((encoder) => <span className="video-hw-chip" key={encoder}>{encoder}</span>)
+                : <span className="video-hw-chip muted"><T language={language} zh="仅 CPU (libx264 / libx265)" en="CPU only (libx264 / libx265)" /></span>}
+            </div>
+          </SettingsRow>
+          <SettingsRow title={<T language={language} zh="自定义 FFmpeg 路径" en="Custom FFmpeg path" />} note={<T language={language} zh="留空自动从系统 PATH 或常见目录查找，可填写 ffmpeg 可执行文件完整路径" en="Leave empty to auto-detect, or enter the full path to the ffmpeg binary" />}>
+            <span className="inline-fields video-path-fields">
+              <input
+                aria-label={tr(language, "自定义 FFmpeg 路径", "Custom FFmpeg path")}
+                value={settings.customFfmpegPath}
+                placeholder={tr(language, "留空自动检测", "Auto-detect")}
+                onChange={(event) => patch("customFfmpegPath", event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Enter") void refreshFfmpeg(settings.customFfmpegPath, true); }}
+              />
+              <button type="button" className="settings-button" disabled={checkingFfmpeg} onClick={() => void refreshFfmpeg(settings.customFfmpegPath, true)}><T language={language} zh="检测" en="Check" /></button>
+            </span>
+          </SettingsRow>
+          {!checkingFfmpeg && ffmpegStatus && !ffmpegStatus.available && (
+            <div className="video-install-hint">
+              <strong><T language={language} zh="如何安装 FFmpeg" en="How to install FFmpeg" /></strong>
+              <p><T language={language} zh="Windows 可运行 winget install Gyan.FFmpeg；macOS 可运行 brew install ffmpeg；Linux 可运行 sudo apt install ffmpeg，完成后点击上方“重新检测”。" en="Install with winget install Gyan.FFmpeg on Windows, brew install ffmpeg on macOS, or apt install ffmpeg on Linux, then click Refresh." /></p>
+            </div>
+          )}
+        </SettingsCard>
+        <SettingsCard title={<T language={language} zh="默认视频压缩规则" en="Default video compression" />} note={<T language={language} zh="悬浮窗、剪贴板与文件夹监测默认使用此预设（视频始终单线程逐个编码以保护系统流畅）" en="Used by floating results, clipboard and folder watch (videos encode one at a time)" />}>
+          <SettingsRow title={<T language={language} zh="压缩模式" en="Compression mode" />}><Select label={tr(language, "压缩模式", "Compression mode")} value={settings.videoPreset.mode} onChange={(mode: VideoCompressMode) => patchVideoPreset(mode === "manual" ? { mode } : { mode, quality: videoModeQuality(mode) })}><option value="lossless">{tr(language, "无损优先 (高画质)", "Lossless (High quality)")}</option><option value="balanced">{tr(language, "智能平衡 (推荐)", "Balanced (Recommended)")}</option><option value="smaller">{tr(language, "更小体积 (紧凑)", "Smaller (Compact)")}</option><option value="manual">{tr(language, "自定义画质", "Manual quality")}</option></Select></SettingsRow>
+          <SettingsRow title={<T language={language} zh="输出格式" en="Output format" />}><Select label={tr(language, "视频输出格式", "Video output format")} value={settings.videoPreset.format} onChange={(format: VideoOutputFormat) => patchVideoPreset({ format })}><option value="keep">{tr(language, "自动 / 保持原格式", "Auto / Keep original")}</option><option value="mp4">MP4 (H.264 / H.265)</option><option value="webm">WebM (VP9)</option><option value="gif">GIF</option></Select></SettingsRow>
+          <SettingsRow title={<T language={language} zh="编码画质" en="Encoding quality" />} note={`${settings.videoPreset.quality}%`}><input aria-label={tr(language, "视频编码画质", "Video encoding quality")} type="range" min="1" max="100" value={settings.videoPreset.quality} onChange={(event) => patchVideoPreset({ mode: "manual", quality: Number(event.target.value) })} /></SettingsRow>
+          <SettingsRow title={<T language={language} zh="目标大小" en="Target size" />} note={<T language={language} zh="设为 0 表示不限制；大于 0 时自动计算码率并启用 2-pass 编码" en="0 leaves size unlimited; values above 0 compute bitrate and use 2-pass encoding" />}><span className="number-field"><input aria-label={tr(language, "视频目标大小 (MB)", "Target video size (MB)")} type="number" min="0" max="10240" step="0.5" value={settings.videoPreset.targetSizeMb} onChange={(event) => patchVideoPreset({ targetSizeMb: Math.max(0, Math.min(10240, Number(event.target.value) || 0)) })} /> MB</span></SettingsRow>
+          <SettingsRow title={<T language={language} zh="最大分辨率" en="Max resolution" />} note={<T language={language} zh="仅在视频超出上限时等比缩小，宽高自动取偶数" en="Downscales proportionally only when larger, keeping even dimensions" />}><Select label={tr(language, "最大分辨率", "Max resolution")} value={videoResolutionValue(settings.videoPreset.maxWidth, settings.videoPreset.maxHeight)} onChange={(value) => patchVideoPreset(videoResolutionBounds(value))}><option value="0">{tr(language, "不限制", "No limit")}</option><option value="2160">4K (3840 × 2160)</option><option value="1080">1080p (1920 × 1080)</option><option value="720">720p (1280 × 720)</option><option value="480">480p (854 × 480)</option></Select></SettingsRow>
+          <SettingsRow title={<T language={language} zh="帧率上限" en="Frame rate cap" />}><Select label={tr(language, "帧率上限", "Frame rate cap")} value={String(settings.videoPreset.maxFps)} onChange={(value) => patchVideoPreset({ maxFps: Number(value) || 0 })}><option value="0">{tr(language, "保持原帧率", "Keep original")}</option><option value="60">60 fps</option><option value="30">30 fps</option><option value="24">24 fps</option><option value="15">15 fps</option></Select></SettingsRow>
+          <SettingsRow title={<T language={language} zh="音频处理" en="Audio" />}><Select label={tr(language, "音频处理", "Audio mode")} value={settings.videoPreset.audioMode} onChange={(audioMode: VideoAudioMode) => patchVideoPreset({ audioMode })}><option value="compress">{tr(language, "压缩音频 (AAC / Opus)", "Compress (AAC / Opus)")}</option><option value="keep">{tr(language, "保留原音轨", "Keep original")}</option><option value="mute">{tr(language, "移除音轨 (静音)", "Mute (Remove audio)")}</option></Select></SettingsRow>
+          <SettingsRow title={<T language={language} zh="硬件加速编码" en="Hardware acceleration" />} note={<T language={language} zh="优先调用 NVENC / Quick Sync / AMF / VideoToolbox" en="Prefer NVENC / Quick Sync / AMF / VideoToolbox when supported" />}><Switch label={tr(language, "硬件加速编码", "Hardware acceleration")} checked={settings.videoPreset.hardwareAccel} onChange={(hardwareAccel) => patchVideoPreset({ hardwareAccel })} /></SettingsRow>
+          <SettingsRow title={<T language={language} zh="移除元数据" en="Strip metadata" />} note={<T language={language} zh="清理拍摄设备、位置和章节标签" en="Remove device, location and chapter tags" />}><Switch label={tr(language, "移除视频元数据", "Strip video metadata")} checked={settings.videoPreset.stripMetadata} onChange={(stripMetadata) => patchVideoPreset({ stripMetadata })} /></SettingsRow>
+          <SettingsRow title={<T language={language} zh="避免压缩后变大" en="Never make files larger" />} note={<T language={language} zh="常规压缩若输出更大则自动保留原视频" en="Keep the original video if ordinary compression makes it larger" />}><Switch label={tr(language, "避免视频变大", "Never make video larger")} checked={settings.videoPreset.preventLarger} onChange={(preventLarger) => patchVideoPreset({ preventLarger })} /></SettingsRow>
+        </SettingsCard>
+      </>}
+      {section === "dropzone" && <SettingsCard title={<T language={language} zh="拖放区" en="Drop zone" />} note={<T language={language} zh="把图片或视频拖入悬浮结果窗口即可优化" en="Drop images or videos into the floating results window to optimise them" />}>
         <SettingsRow title={<T language={language} zh="批量模式阈值" en="Batch mode threshold" />} note={<T language={language} zh="超过此数量时改用批量窗口" en="Use the batch window above this file count" />}><span className="number-field"><input type="number" min="2" max="500" value={settings.batchThreshold} onChange={(event) => patch("batchThreshold", Math.max(2, Number(event.target.value)))} /> {tr(language, "个文件", "files")}</span></SettingsRow>
         <div className="dropzone-demo"><DropSurface language={language} active /></div>
       </SettingsCard>}
@@ -1442,7 +1930,7 @@ function Preferences({ api }: { api: PicLiteBridge }) {
         <SettingsRow title={<T language={language} zh="启用全局快捷键" en="Enable global shortcuts" />}><Switch label="shortcuts" checked={settings.shortcutsEnabled} onChange={(value) => patch("shortcutsEnabled", value)} /></SettingsRow>
         {([
           ["shortcutToggleDropzone", tr(language, "打开 / 关闭悬浮窗", "Toggle floating window")],
-          ["shortcutOptimiseClipboard", tr(language, "压缩当前剪贴板图片", "Optimise current clipboard image")],
+          ["shortcutOptimiseClipboard", tr(language, "压缩当前剪贴板图片或视频", "Optimise current clipboard image or video")],
           ["shortcutShowMain", tr(language, "显示主窗口", "Show main window")],
           ["shortcutShowGallery", tr(language, "打开图库", "Open library")],
           ["shortcutUploadCurrent", tr(language, "上传当前悬浮结果", "Upload current floating result")],

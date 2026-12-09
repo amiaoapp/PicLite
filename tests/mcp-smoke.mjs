@@ -20,7 +20,7 @@ const original=await readFile(source);
 const longSource=join(directory,'long-edge.png');
 await writeFile(longSource,await readFile(new URL('./fixtures/long-edge.png',import.meta.url)));
 async function verify(client) {
-  const list=await client.listTools(); assert.equal(list.tools.length,4);
+  const list=await client.listTools(); assert.equal(list.tools.length,5);
   const apngSource = join(directory, 'animation.apng');
   const apng = apngFixture({ partial: true, indexed: true });
   await writeFile(apngSource, apng);
@@ -105,6 +105,8 @@ async function verify(client) {
   }
   const badColor=await client.callTool({name:'piclite_create_cover',arguments:{imagePath:coverSource,config:{bgColor:'#aé000',transparent:false}}});
   assert.equal(badColor.isError,true,'invalid Unicode hex must return error, never crash');
+  assert.equal((await client.callTool({name:'piclite_compress_video',arguments:{path:'relative.mp4'}})).isError,true);
+  assert.equal((await client.callTool({name:'piclite_compress_video',arguments:{path:source,quality:999}})).isError,true);
   assert.equal((await client.callTool({name:'piclite_inspect',arguments:{path:source}})).isError,false,'server survives invalid arguments and color');
 }
 const stdio=new Client({name:'piclite-smoke',version:'1.0.0'});
