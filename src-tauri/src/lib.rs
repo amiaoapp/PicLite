@@ -2880,6 +2880,28 @@ fn emit_image_import_progress(app: &AppHandle, current: usize, total: usize) {
     );
 }
 
+fn set_window_webviews_visible(window: &tauri::Window, visible: bool) {
+    #[cfg(target_os = "windows")]
+    for webview in window.webviews() {
+        let _ = if visible {
+            webview.show()
+        } else {
+            webview.hide()
+        };
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, visible);
+}
+
+fn hide_window(window: &tauri::Window) -> Result<(), String> {
+    // On Windows, `Window::hide()` only hides the outer Win32 HWND and
+    // leaves WebView2's `ICoreWebView2Controller::IsVisible` set to `true`,
+    // which allows Chromium's GPU process to keep compositing while hidden in
+    // the tray. Sync the embedded webview controller's visibility explicitly.
+    set_window_webviews_visible(window, false);
+    window.hide().map_err(|error| error.to_string())
+}
+
 fn show_window(app: &AppHandle, label: &str) {
     #[cfg(target_os = "macos")]
     if label == "main"
@@ -2895,6 +2917,7 @@ fn show_window(app: &AppHandle, label: &str) {
     }
     if let Some(window) = app.get_webview_window(label) {
         let _ = window.unminimize();
+        set_window_webviews_visible(&window.as_ref().window(), true);
         let _ = window.show();
         let _ = window.set_focus();
     }
@@ -2907,6 +2930,7 @@ fn show_window(app: &AppHandle, label: &str) {
 fn ensure_preferences_window(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("preferences") {
         let _ = window.unminimize();
+        set_window_webviews_visible(&window.as_ref().window(), true);
         window.show().map_err(|error| error.to_string())?;
         let _ = window.set_focus();
         return Ok(());
@@ -2925,6 +2949,7 @@ fn ensure_preferences_window(app: &AppHandle) -> Result<(), String> {
     .visible(false)
     .build()
     .map_err(|error| error.to_string())?;
+    set_window_webviews_visible(&window.as_ref().window(), true);
     window.show().map_err(|error| error.to_string())?;
     let _ = window.set_focus();
     Ok(())
@@ -3677,7 +3702,7 @@ async fn configure_global_shortcuts(
                     "toggle_dropzone" => {
                         if let Some(window) = app.get_webview_window("dropzone") {
                             if window.is_visible().unwrap_or(false) {
-                                let _ = window.hide();
+                                let _ = hide_window(&window.as_ref().window());
                             } else {
                                 let state = app.state::<DesktopState>();
                                 ensure_dropzone_positioned(app, &state);
@@ -4026,7 +4051,7 @@ async fn resize_dropzone_window(app: AppHandle, width: f64, height: f64) -> Resu
 
 #[tauri::command]
 async fn hide_current_window(window: tauri::WebviewWindow) -> Result<(), String> {
-    window.hide().map_err(|error| error.to_string())?;
+    hide_window(&window.as_ref().window())?;
     Ok(())
 }
 
@@ -7084,7 +7109,7 @@ pub fn run() {
                 #[cfg(target_os = "macos")]
                 app.handle().set_activation_policy(tauri::ActivationPolicy::Accessory)?;
                 if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
+                    let _ = hide_window(&window.as_ref().window());
                 }
             }
             Ok(())
@@ -7104,7 +7129,7 @@ pub fn run() {
                         && !state.quitting.load(Ordering::Relaxed) =>
                 {
                     api.prevent_close();
-                    let _ = window.hide();
+                    let _ = hide_window(window);
                     #[cfg(target_os = "macos")]
                     if window.label() == "main" {
                         // Red close means "leave the main-window app mode".
@@ -7128,8 +7153,11 @@ pub fn run() {
                     if !state.show_in_taskbar_dock.load(Ordering::Relaxed)
                         && window.is_minimized().unwrap_or(false)
                     {
-                        let _ = window.hide();
+                        let _ = hide_window(window);
                     }
+                }
+                WindowEvent::Focused(true) => {
+                    set_window_webviews_visible(window, true);
                 }
                 WindowEvent::Focused(false)
                     if window.label() == "main"
@@ -7137,7 +7165,7 @@ pub fn run() {
                         && !state.show_in_taskbar_dock.load(Ordering::Relaxed)
                         && !state.quitting.load(Ordering::Relaxed) =>
                 {
-                    let _ = window.hide();
+                    let _ = hide_window(window);
                 }
                 _ => {}
             }
