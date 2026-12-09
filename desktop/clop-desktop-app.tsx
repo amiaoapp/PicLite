@@ -290,14 +290,18 @@ async function attachPreviews(items: ResultItem[], api: PicLiteBridge) {
   }
 }
 
-function useOptimiser(api: PicLiteBridge | undefined, settings: DesktopSettings, onFocus?: (id:string)=>void, onCopyError?: (error: unknown)=>void) {
+function useOptimiser(api: PicLiteBridge | undefined, settings: DesktopSettings, onFocus?: (id:string)=>void, onCopyError?: (error: unknown)=>void, maxResultsOverride?: number) {
   const copyState = useRef({ enabled: settings.autoCopyDropResults, onCopyError });
+  const videoOutputPathsRef = useRef(new Set<string>());
   useEffect(() => { copyState.current = { enabled: settings.autoCopyDropResults, onCopyError }; }, [settings.autoCopyDropResults, onCopyError]);
   const copier = useRef<ReturnType<typeof createAutomaticResultCopier> | null>(null);
   useEffect(() => {
     if (!api) return;
-    copier.current = createAutomaticResultCopier(path => api.copyImagePath(path, isVideoPath(path)), () => copyState.current.enabled,
-      error => copyState.current.onCopyError?.(error));
+    copier.current = createAutomaticResultCopier(
+      path => api.copyImagePath(path, isVideoPath(path) || videoOutputPathsRef.current.has(path)),
+      () => copyState.current.enabled,
+      error => copyState.current.onCopyError?.(error),
+    );
     return () => { copyState.current.enabled = false; copier.current = null; };
   }, [api]);
   const [results, setResults] = useState<ResultItem[]>([]);
@@ -308,7 +312,7 @@ function useOptimiser(api: PicLiteBridge | undefined, settings: DesktopSettings,
   const cancelledJobsRef = useRef(new Set<string>());
   const removedIdsRef = useRef(new Set<string>());
 
-  const resultLimit = Math.max(1, Math.min(20, settings.floatingMaxResults || 5));
+  const resultLimit = maxResultsOverride ?? Math.max(1, Math.min(20, settings.floatingMaxResults || 5));
 
   useEffect(() => { resultsRef.current = results; }, [results]);
   useEffect(() => () => {
@@ -464,6 +468,7 @@ function useOptimiser(api: PicLiteBridge | undefined, settings: DesktopSettings,
           );
         });
         if (!removedIdsRef.current.has(id)) {
+          if (finishedItem.output) videoOutputPathsRef.current.add(finishedItem.output);
           onFocus?.(id);
           void copier.current?.([finishedItem]);
         }
@@ -1358,7 +1363,7 @@ function BatchOptimiser({ api }: { api: PicLiteBridge }) {
   const [settings] = useDesktopSettings();
   const [copyError, setCopyError] = useState<string | null>(null);
   const copyFailed = useCallback((error: unknown) => setCopyError(tr(settings.language, `压缩已完成，自动复制失败：${String(error)}`, `Compression finished; automatic copy failed: ${String(error)}`)), [settings.language]);
-  const { results, optimise, cancelVideo, remove, clear, working } = useOptimiser(api, settings, undefined, copyFailed);
+  const { results, optimise, cancelVideo, remove, clear, working } = useOptimiser(api, settings, undefined, copyFailed, Number.POSITIVE_INFINITY);
   const [dragging, setDragging] = useState(false);
   useEffect(() => api.onFileDrop((event) => {
     setDragging(event.type === "over");
@@ -1369,15 +1374,17 @@ function BatchOptimiser({ api }: { api: PicLiteBridge }) {
     if (action === "dropzone") void api.showDropzoneWindow();
   }), [api]);
   const choose = async () => {
-    const files = await api.selectImages();
-    await optimise(files.map((file) => file.path));
+    const paths = api.selectMediaPaths
+      ? await api.selectMediaPaths()
+      : (await api.selectImages()).map((file) => file.path);
+    if (paths.length) await optimise(paths);
   };
   return <main className="batch-window">
     <header className="batch-toolbar"><Brand /><div className="window-title"><T language={settings.language} zh="批量优化器" en="Batch optimiser" /></div><div className="toolbar-actions"><button title={tr(settings.language, "设置", "Settings")} onClick={() => void api.showPreferencesWindow()}><Icon name="gear" /></button></div></header>
     {copyError && <p role="alert">{copyError}</p>}
     <section className={`batch-drop ${dragging ? "active" : ""}`} onDoubleClick={() => void choose()}>
       <DropSurface language={settings.language} active={dragging} />
-      <button className="primary" onClick={() => void choose()}><Icon name="plus" /><T language={settings.language} zh="选择图片" en="Choose images" /></button>
+      <button className="primary" onClick={() => void choose()}><Icon name="plus" /><T language={settings.language} zh="选择图片或视频" en="Choose images or videos" /></button>
     </section>
     <section className="batch-table">
       <header><span><T language={settings.language} zh="文件" en="File" /></span><span><T language={settings.language} zh="原始" en="Original" /></span><span><T language={settings.language} zh="结果" en="Result" /></span><span><T language={settings.language} zh="节省" en="Saved" /></span><span /></header>

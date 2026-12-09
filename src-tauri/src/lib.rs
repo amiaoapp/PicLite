@@ -3657,7 +3657,7 @@ async fn update_desktop_preferences(
         .store(preferences.clipboard_video_enabled, Ordering::Relaxed);
     state
         .clipboard_video_max_mb
-        .store(preferences.clipboard_video_max_mb, Ordering::Relaxed);
+        .store(preferences.clipboard_video_max_mb.clamp(1, 10_240), Ordering::Relaxed);
     *state
         .custom_ffmpeg_path
         .lock()
@@ -5230,7 +5230,7 @@ fn clipboard_file_media_paths(
             paths
                 .into_iter()
                 .map(|path| fs::canonicalize(&path).unwrap_or(path))
-                .map(|path| path.to_string_lossy().into_owned())
+                .map(|path| user_facing_path(&path))
                 .collect()
         })),
         Err(arboard::Error::ContentNotAvailable) => Ok(None),
@@ -5409,7 +5409,24 @@ async fn copy_image_path(path: String, as_file: Option<bool>, app: AppHandle, st
         }
         if video::is_video_path(&path) {
             let canonical = fs::canonicalize(&path).unwrap_or(path);
-            let clean = PathBuf::from(user_facing_path(&canonical));
+            let target = if let Some(cache_dir) = video_cache_directory(&app) {
+                let canonical_cache = fs::canonicalize(&cache_dir).unwrap_or(cache_dir);
+                if canonical.starts_with(&canonical_cache) {
+                    let name = canonical
+                        .file_name()
+                        .ok_or("结果文件没有文件名")?
+                        .to_string_lossy();
+                    let snapshot = clipboard_cache_path(&app, &name)?;
+                    fs::copy(&canonical, &snapshot)
+                        .map_err(|error| format!("无法缓存压缩视频：{error}"))?;
+                    fs::canonicalize(&snapshot).unwrap_or(snapshot)
+                } else {
+                    canonical
+                }
+            } else {
+                canonical
+            };
+            let clean = PathBuf::from(user_facing_path(&target));
             let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
             return clipboard
                 .set()
@@ -5726,7 +5743,7 @@ fn sync_video_preferences_from_value(state: &DesktopState, prefs: &serde_json::V
         if let Ok(max_mb_u32) = u32::try_from(max_mb) {
             state
                 .clipboard_video_max_mb
-                .store(max_mb_u32.clamp(1, 2000), Ordering::Relaxed);
+                .store(max_mb_u32.clamp(1, 10_240), Ordering::Relaxed);
         }
     }
     if let Some(custom_ffmpeg) = prefs

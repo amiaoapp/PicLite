@@ -4,9 +4,6 @@
 
 export const SUPPORTED_VIDEO_PATH = /\.(?:mp4|mov|mkv|webm|m4v|avi)$/i;
 
-export const VIDEO_INPUT_ACCEPT =
-  "video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-m4v,video/x-msvideo,.mp4,.mov,.mkv,.webm,.m4v,.avi";
-
 export type VideoCompressMode = "lossless" | "balanced" | "smaller" | "manual";
 export type VideoOutputFormat = "keep" | "mp4" | "webm" | "gif";
 export type VideoAudioMode = "keep" | "compress" | "mute";

@@ -4024,6 +4024,12 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
       }
       return;
     }
+    if (desktopPreferences.exportPackaging === "zip" && videoItems.length) {
+      showToast(t("ZIP 打包仅支持图片，包含视频的批次将直接导出为独立文件", "ZIP packaging is for images only; exporting mixed image and video batches as individual files"));
+    }
+    if (nativeBridge && videoItems.length && effectiveExportMode === "download") {
+      effectiveExportMode = "same-folder";
+    }
     if (effectiveExportMode === "overwrite" && imageItems.length && settings.format !== "keep") {
       showToast(t("覆盖源文件时请将输出格式设为“保持原格式”", "Select Keep original format before replacing source files"));
       return;

@@ -775,10 +775,39 @@ fn test_hw_encoder(ffmpeg: &Path, encoder: &str) -> bool {
     }
 }
 
+fn ffmpeg_supports_fps_mode(version_line: Option<&str>) -> bool {
+    let Some(line) = version_line else {
+        return true;
+    };
+    // Match `ffmpeg version X.Y...`, `ffmpeg version nX.Y...`, or nightly `ffmpeg version N-...`.
+    let token = line
+        .split_whitespace()
+        .skip_while(|word| !word.eq_ignore_ascii_case("version"))
+        .nth(1)
+        .unwrap_or(line.trim());
+    if token.starts_with("N-") {
+        return true;
+    }
+    let cleaned = token.trim_start_matches(['n', 'N', 'v', 'V']);
+    let mut parts = cleaned.split('.');
+    let major = parts
+        .next()
+        .and_then(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>().ok());
+    let minor = parts
+        .next()
+        .and_then(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>().ok())
+        .unwrap_or(0);
+    match major {
+        Some(maj) => maj > 5 || (maj == 5 && minor >= 1),
+        None => true,
+    }
+}
+
 #[derive(Clone)]
 struct CachedEncoderProbe {
     hw_encoders: Vec<String>,
     compiled_encoders: HashSet<String>,
+    supports_fps_mode: bool,
 }
 
 static ENCODER_PROBE_CACHE: OnceLock<Mutex<HashMap<String, CachedEncoderProbe>>> = OnceLock::new();
@@ -830,9 +859,11 @@ fn probe_encoders_cached(ffmpeg: &Path) -> CachedEncoderProbe {
             .collect()
     });
 
+    let supports_fps_mode = ffmpeg_supports_fps_mode(read_ffmpeg_version(ffmpeg).as_deref());
     let entry = CachedEncoderProbe {
         hw_encoders,
         compiled_encoders,
+        supports_fps_mode,
     };
     if let Ok(mut guard) = cache.lock() {
         guard.insert(key, entry.clone());
@@ -1662,6 +1693,7 @@ fn build_single_pass_args(
     probe: &VideoProbeResult,
     audio_channels: u32,
     is_hdr: bool,
+    supports_fps_mode: bool,
 ) -> Vec<String> {
     let mut args = vec![
         "-hide_banner".to_string(),
@@ -1695,7 +1727,12 @@ fn build_single_pass_args(
         args.extend(["-vf".to_string(), vf_chain.to_string()]);
     }
     if !has_fps_filter {
-        args.extend(["-fps_mode".to_string(), "passthrough".to_string()]);
+        let fps_flag = if supports_fps_mode {
+            "-fps_mode"
+        } else {
+            "-vsync"
+        };
+        args.extend([fps_flag.to_string(), "passthrough".to_string()]);
     }
 
     let mut keeps_hdr_10bit = false;
@@ -2434,7 +2471,12 @@ where
                 args.extend(["-vf".to_string(), vf_chain.clone()]);
             }
             if !has_fps_filter {
-                args.extend(["-fps_mode".to_string(), "passthrough".to_string()]);
+                let fps_flag = if probed_encoders.supports_fps_mode {
+                    "-fps_mode"
+                } else {
+                    "-vsync"
+                };
+                args.extend([fps_flag.to_string(), "passthrough".to_string()]);
             }
             let two_pass_pix_fmt = if is_hdr && matches!(cpu_encoder, "libx265" | "libvpx-vp9") {
                 "yuv420p10le"
@@ -2662,6 +2704,7 @@ where
                 &probe,
                 audio_channels,
                 is_hdr,
+                probed_encoders.supports_fps_mode,
             );
             let outcome = run_ffmpeg_with_progress(
                 &ffmpeg,
@@ -2712,6 +2755,7 @@ where
                 &probe,
                 audio_channels,
                 is_hdr,
+                probed_encoders.supports_fps_mode,
             );
             let outcome = run_ffmpeg_with_progress(
                 &ffmpeg,
@@ -3805,5 +3849,18 @@ mod tests {
         assert_eq!(fs::read(&out_path).unwrap(), fs::read(&source).unwrap());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffmpeg_version_fps_mode_detection_handles_legacy_and_modern_builds() {
+        assert!(!ffmpeg_supports_fps_mode(Some(
+            "ffmpeg version 4.4.2-0ubuntu0.22.04.1 Copyright (c) 2000-2021"
+        )));
+        assert!(!ffmpeg_supports_fps_mode(Some("ffmpeg version 5.0.1")));
+        assert!(ffmpeg_supports_fps_mode(Some("ffmpeg version 5.1")));
+        assert!(ffmpeg_supports_fps_mode(Some("ffmpeg version n6.1.1-4-g1234")));
+        assert!(ffmpeg_supports_fps_mode(Some("ffmpeg version 9.0.2")));
+        assert!(ffmpeg_supports_fps_mode(Some("ffmpeg version N-118000-gabcdef")));
+        assert!(ffmpeg_supports_fps_mode(None));
     }
 }
