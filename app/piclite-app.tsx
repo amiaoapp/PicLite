@@ -1524,15 +1524,22 @@ async function animatedSvgCompress(item: ImageItem, settings: CompressionSetting
     if (!context) throw new Error("无法创建 SVG 动画画布");
     const frames: { data: Uint8Array; delay: number }[] = [];
     const started = performance.now();
-    let previous = "";
+    let previous = -1;
     for (let index = 0; index < count; index += 1) {
       const next = started + index * interval;
       await new Promise(resolve => setTimeout(resolve, Math.max(0, next - performance.now())));
       context.clearRect(0, 0, width, height);
       context.drawImage(image, 0, 0, width, height);
       const pixels = context.getImageData(0, 0, width, height);
-      const fingerprint = String.fromCharCode(pixels.data[0], pixels.data[Math.floor(pixels.data.length / 2)], pixels.data[pixels.data.length - 4]);
-      if (fingerprint === previous) continue;
+      let fingerprint = 2166136261;
+      for (let offset = 0; offset < pixels.data.length; offset += 4) {
+        const rgba = pixels.data[offset] | (pixels.data[offset + 1] << 8) | (pixels.data[offset + 2] << 16) | (pixels.data[offset + 3] << 24);
+        fingerprint = Math.imul(fingerprint ^ rgba, 16777619);
+      }
+      if (fingerprint === previous) {
+        frames[frames.length - 1].delay += interval;
+        continue;
+      }
       previous = fingerprint;
       const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("SVG 动画帧编码失败")), "image/png"));
       frames.push({ data: new Uint8Array(await png.arrayBuffer()), delay: interval });
