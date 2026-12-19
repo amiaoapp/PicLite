@@ -27,6 +27,51 @@ export async function executeExtendedImage(request: ExtendedImageRequest) {
     return { data: new TextEncoder().encode(optimized), type: "image/svg+xml", width: 0, height: 0 };
   }
   const api = await magick();
+  if ("frames" in request) {
+    const animation = request;
+    const gif = animation.type === "image/gif";
+    const format = gif ? api.MagickFormat.Gif : api.MagickFormat.WebP;
+    let best: ReturnType<typeof encode> | undefined;
+    function encode(interval: number, scale: number, quality: number) {
+      const images = api.MagickImageCollection.create();
+      const width = Math.max(1, Math.round(animation.width * scale));
+      const height = Math.max(1, Math.round(animation.height * scale));
+      const geometry = new api.MagickGeometry(width, height);
+      geometry.ignoreAspectRatio = true;
+      try {
+        for (const [index, frame] of animation.frames.entries()) {
+          if (images.length >= 2 && index % interval !== 0) {
+            images.at(-1)!.animationDelay += frame.delay / 10;
+            continue;
+          }
+          const image = api.MagickImage.create(frame.data, new api.MagickReadSettings({ format: api.MagickFormat.Png }));
+          images.push(image);
+          if (scale !== 1) image.resize(geometry);
+          image.animationTicksPerSecond = 100;
+          image.animationDelay = frame.delay / 10;
+          image.animationIterations = animation.loop ? 0 : 1;
+          image.quality = quality;
+          if (gif) image.gifDisposeMethod = api.GifDisposeMethod.Background;
+          if (!gif && animation.lossless) image.setArtifact("webp:lossless", true);
+        }
+        if (gif) {
+          const palette = new api.QuantizeSettings();
+          palette.colors = Math.max(2, Math.round(2 + 254 * (quality / 100) ** 1.45));
+          images.quantize(palette);
+          images.optimize();
+        }
+        return { data: images.write(format, bytes => new Uint8Array(bytes)), type: animation.type, width, height };
+      } finally {
+        images.dispose();
+      }
+    }
+    for (const [interval, scale, qualityCap] of [[1, 1, 100], [2, 1, 65], [2, 0.75, 48], [3, 0.5, 35]]) {
+      const candidate = encode(interval, scale, Math.min(animation.quality, qualityCap));
+      if (!best || candidate.data.byteLength < best.data.byteLength) best = candidate;
+      if (!animation.targetBytes || animation.lossless || best.data.byteLength <= animation.targetBytes) break;
+    }
+    return best!;
+  }
   const formats = {
     "image/png": api.MagickFormat.Png, "image/jpeg": api.MagickFormat.Jpeg,
     "image/jfif": api.MagickFormat.Jpeg, "image/webp": api.MagickFormat.WebP,
