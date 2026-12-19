@@ -514,7 +514,7 @@ html[data-theme="dark"] .update-notice { border-color: #304039; background: rgba
 .console-header { display: flex; align-items: center; justify-content: space-between; padding-bottom: 19px; border-bottom: 1px solid rgba(255,255,255,.11); position: relative; }
 .console-header > div { display: flex; align-items: center; gap: 8px; }
 .console-header i { width: 7px; height: 7px; border-radius: 50%; background: #8ca096; }
-.console-header i.active { background: var(--accent); box-shadow: 0 0 0 5px rgba(217,255,116,.1); animation: soft-pulse 1.5s infinite; }
+.console-header i.active { background: var(--accent); box-shadow: 0 0 0 5px rgba(217,255,116,.1); }
 .console-header span, .console-header small { font-size: 8px; font-weight: 850; letter-spacing: 1.7px; color: #b6c6bd; }
 .watcher-taskbar { position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 0 0; }
 .watcher-task-tabs { min-width: 0; display: flex; gap: 7px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 3px; }
@@ -1094,7 +1094,7 @@ html[data-density="compact"] .desktop-app .preview-panel { grid-template-rows: 5
   background-size: auto, 18px 18px, 18px 18px;
 }
 .desktop-app .hero-dropzone { box-shadow: 0 26px 70px rgba(22,48,36,.11), inset 0 1px rgba(255,255,255,.7); animation: lift-in .5s cubic-bezier(.2,.8,.2,1); }
-.desktop-app .drop-visual { animation: hover-float 4.5s ease-in-out infinite; }
+.desktop-app .hero-dropzone:hover .drop-visual { animation: hover-float 4.5s ease-in-out infinite; }
 .desktop-app button { transition: transform .18s ease, border-color .18s ease, background .18s ease, color .18s ease, box-shadow .18s ease; }
 .desktop-app button:active:not(:disabled) { transform: scale(.975); }
 .desktop-app .queue-item.selected { box-shadow: inset 3px 0 var(--deep), 0 7px 20px rgba(29,65,49,.06); }

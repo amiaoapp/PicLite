@@ -22,7 +22,7 @@
         "resizable": true,
         "fullscreen": false,
         "skipTaskbar": false,
-        "transparent": true,
+        "transparent": false,
         "backgroundColor": "#e9eeea"
       }
     ],
