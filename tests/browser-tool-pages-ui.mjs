@@ -31,5 +31,49 @@ try{
  const resized=await ev(`(async()=>{const blob=await fetch(document.querySelector('.web-tool-result img').src).then(r=>r.blob());const b=await createImageBitmap(blob);return{type:blob.type,width:b.width,height:b.height,bytes:blob.size}})()`);assert.deepEqual([resized.width,resized.height],[80,50]);assert.equal(await ev(`localStorage.getItem('piclite.compressionSettings.v2')`),globalBefore,'tool inputs do not overwrite workbench settings');
  await click('[data-tool-id=gallery]');await wait(`document.querySelectorAll('.gallery-card').length>0`);assert.equal(await ev(`!!document.querySelector('section.workspace')`),false);
  console.log('PASS independent tools produce real JPEG160x100 and resize80x50, gallery opens stored results',JSON.stringify({converted,resized}));
+ await click('[data-tool-id=convert]');
+ await click('.browser-image-tool .web-tool-item > button:last-child');
+ const animatedSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="64"><style>@keyframes slide{to{transform:translateX(110px)}} .dot{animation:slide 800ms linear infinite}</style><circle class="dot" cx="10" cy="18" r="6" fill="red"/></svg>';
+ await ev(`(() => {
+  const input = document.querySelector('.browser-image-tool input[type=file]');
+  const files = new DataTransfer();
+  files.items.add(new File([${JSON.stringify(animatedSvg)}], 'animated.svg', { type: 'image/svg+xml' }));
+  input.files = files.files;
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+ })()`);
+ await wait(`document.querySelector('.web-tool-item strong')?.textContent === 'animated.svg'`);
+ for (const type of ['image/gif', 'image/webp']) {
+  const previous = await ev(`document.querySelector('.web-tool-result img').src`);
+  await set('#web-tool-format', type);
+  await click('.browser-image-tool .web-tool-run');
+  await wait(`document.querySelector('.web-tool-item.done') && document.querySelector('.web-tool-result img').src !== ${JSON.stringify(previous)}`);
+  const result = await ev(`(async () => {
+   const blob = await fetch(document.querySelector('.web-tool-result img').src).then(response => response.blob());
+   const decoder = new ImageDecoder({ data: await blob.arrayBuffer(), type: blob.type });
+   await decoder.tracks.ready;
+   const count = decoder.tracks.selectedTrack.frameCount;
+   const canvas = document.createElement('canvas');
+   canvas.width = 160; canvas.height = 64;
+   const context = canvas.getContext('2d');
+   let duration = 0;
+   const positions = new Set();
+   for (let frameIndex = 0; frameIndex < count; frameIndex++) {
+    const { image } = await decoder.decode({ frameIndex });
+    duration += image.duration / 1000;
+    context.clearRect(0, 0, 160, 64);
+    context.drawImage(image, 0, 0);
+    image.close();
+    const row = context.getImageData(0, 18, 160, 1).data;
+    const first = row.findIndex((value, index) => index % 4 === 0 && value > 150 && row[index + 3] > 127);
+    if (first >= 0) positions.add(first / 4);
+   }
+   decoder.close();
+   return { type: blob.type, count, duration, positions: positions.size, rightmost: Math.max(...positions) };
+  })()`);
+  assert.equal(result.type, type);
+  assert.ok(result.count >= 12 && result.positions >= 12 && result.rightmost > 95, JSON.stringify(result));
+  assert.equal(result.duration, 800);
+ }
+ console.log('PASS CSS-animated SVG exports moving frames with their original timing in GIF and WebP');
  await click('[data-tool-id=workspace]');await wait(`!!document.querySelector('section.workspace')`);console.log('PASS return to unchanged workspace');
 }finally{ws.close();await browser.send('Target.disposeBrowserContext',{browserContextId});browser.ws.close()}
