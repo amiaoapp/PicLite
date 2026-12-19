@@ -1,7 +1,6 @@
 import { imageMime, isSvg } from "./image-formats";
 
-export type ExtendedImageRequest = {
-  operation: "svg" | "convert";
+type StaticImageRequest = {
   data: Uint8Array;
   type: string;
   inputType?: string;
@@ -10,19 +9,39 @@ export type ExtendedImageRequest = {
   width?: number;
   height?: number;
 };
+export type ExtendedImageRequest = (StaticImageRequest & { operation: "svg" })
+  | (StaticImageRequest & { operation: "convert" })
+  | {
+  operation: "animation";
+  frames: { data: Uint8Array; delay: number }[];
+  type: "image/gif" | "image/webp";
+  quality: number;
+  lossless: boolean;
+  loop: boolean;
+  targetBytes: number;
+  width: number;
+  height: number;
+};
 type ExtendedImageResult = { data: Uint8Array; type: string; width: number; height: number };
 
 // Each job owns its worker: a timeout actually stops WASM rather than leaving
 // a blocked encoder running. Existing JPEG/PNG/WebP processing never uses it.
 export async function runExtendedImage(request: ExtendedImageRequest): Promise<ExtendedImageResult> {
-  if (request.data.byteLength > 256 * 1024 * 1024) throw new Error("图片超过 256 MB");
+  const size = request.operation === "animation"
+    ? request.frames.reduce((sum, frame) => sum + frame.data.byteLength, 0)
+    : request.data.byteLength;
+  if (size > 256 * 1024 * 1024) throw new Error("图片超过 256 MB");
   const worker = new Worker(new URL("./extended-image-worker.ts", import.meta.url), { type: "module" });
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { worker.terminate(); reject(new Error("格式处理超时，请尝试更小的图片")); }, 60000);
     const finish = () => { clearTimeout(timer); worker.terminate(); };
     worker.onmessage = event => { finish(); if (event.data.error) reject(new Error(event.data.error)); else resolve(event.data.result); };
     worker.onerror = event => { finish(); reject(new Error(event.message || "图片格式处理失败")); };
-    worker.postMessage(request);
+    if (request.operation === "animation") {
+      worker.postMessage(request, request.frames.map(frame => frame.data.buffer as ArrayBuffer));
+    } else {
+      worker.postMessage(request);
+    }
   });
 }
 
