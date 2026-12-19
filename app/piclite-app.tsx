@@ -1497,37 +1497,111 @@ async function animatedGifCompress(item: ImageItem, settings: CompressionSetting
 
 async function animatedSvgCompress(item: ImageItem, settings: CompressionSettings) {
   const source = await item.file.text();
-  const durations = [...source.matchAll(/(?:animation(?:-duration)?\s*:\s*|animation-duration\s*:\s*)([^;}]+)/gi)];
   let duration = 0;
-  for (const match of durations) {
-    for (const token of (match[1] || "").matchAll(/(\d+(?:\.\d+)?)(ms|s)\b/g)) {
-      duration = Math.max(duration, Number(token[1]) * (token[2] === "s" ? 1000 : 1));
-    }
-  }
-  if (!duration) throw new Error("无法读取 SVG 动画时长");
-  const infinite = /infinite/i.test(source);
-  if (infinite) duration *= 2;
-  duration = Math.min(30000, duration + 50);
-  const interval = Math.max(50, Math.ceil(duration / 120 / 10) * 10);
-  const count = Math.ceil(duration / interval);
-  const { width, height } = getTargetDimensions(item, settings);
-  if (width * height * count > 64 * 1024 * 1024) throw new Error("SVG 动画尺寸过大，请缩小输出尺寸");
-  const url = URL.createObjectURL(new Blob([item.file], { type: "image/svg+xml" }));
-  const image = new Image();
+  let infinite = false;
+  let svg: SVGSVGElement;
+  let animationWindow: Window & typeof globalThis;
+  let animations: Animation[];
+  let animatedProperties: Map<Element, Set<string>>;
+  let svgElements: Element[];
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute("sandbox", "allow-same-origin");
+  iframe.title = "PicLite SVG animation renderer";
+  iframe.style.cssText = "position:fixed;left:-10000px;top:0;width:1px;height:1px;border:0;visibility:hidden";
+  const loaded = new Promise<void>((resolve, reject) => {
+    iframe.addEventListener("load", () => resolve(), { once: true });
+    iframe.addEventListener("error", () => reject(new Error("无法载入 SVG 动画")), { once: true });
+  });
   try {
-    image.src = url;
-    await image.decode();
+    iframe.srcdoc = [
+      '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; font-src data: blob:; style-src \'unsafe-inline\' data: blob:">',
+      "<style>html,body{margin:0;padding:0}</style>",
+      source,
+    ].join("");
+    document.body.append(iframe);
+    await loaded;
+    const frameDocument = iframe.contentDocument;
+    animationWindow = iframe.contentWindow as Window & typeof globalThis;
+    const root = frameDocument?.querySelector("svg");
+    if (!frameDocument || !root) throw new Error("SVG 文件无效");
+    svg = root as SVGSVGElement;
+    svg.setAttribute("width", String(item.width));
+    svg.setAttribute("height", String(item.height));
+    const frameAnimations = frameDocument.getAnimations().filter((animation) => {
+      const target = animation.effect && "target" in animation.effect
+        ? (animation.effect as KeyframeEffect).target
+        : null;
+      return target !== null && svg.contains(target)
+        && !!animation.effect && "getKeyframes" in animation.effect;
+    });
+    if (!frameAnimations.length) throw new Error("此 SVG 没有可读取的 CSS 动画");
+    animations = frameAnimations;
+    svgElements = [svg, ...Array.from(svg.querySelectorAll("*"))];
+    animatedProperties = new Map();
+    for (const animation of animations) {
+      const effect = animation.effect as KeyframeEffect;
+      const target = effect.target;
+      if (!target || target.nodeType !== Node.ELEMENT_NODE) continue;
+      const element = target as Element;
+      const properties = animatedProperties.get(element) || new Set<string>();
+      for (const keyframe of effect.getKeyframes()) {
+        for (const property of Object.keys(keyframe)) {
+          if (!["offset", "easing", "composite", "computedOffset"].includes(property)) properties.add(property);
+        }
+      }
+      animatedProperties.set(element, properties);
+      const timing = effect.getTiming();
+      const effectDuration = typeof timing.duration === "number" ? timing.duration : 0;
+      if (effectDuration <= 0) continue;
+      const repeatsForever = timing.iterations === Infinity;
+      const cycles = repeatsForever ? 2 : Math.max(1, timing.iterations ?? 1);
+      duration = Math.max(duration, Math.max(0, (timing.delay ?? 0) + effectDuration * cycles));
+      infinite ||= repeatsForever;
+      animation.pause();
+    }
+    if (!duration || !animatedProperties.size) throw new Error("无法读取 SVG 动画时长");
+    await Promise.all(animations.map((animation) => animation.ready));
+    duration = Math.min(30000, duration + 50);
+    const interval = Math.max(50, Math.ceil(duration / 120 / 10) * 10);
+    const count = Math.ceil(duration / interval);
+    const { width, height } = getTargetDimensions(item, settings);
+    if (width * height * count > 64 * 1024 * 1024) throw new Error("SVG 动画尺寸过大，请缩小输出尺寸");
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d");
     if (!context) throw new Error("无法创建 SVG 动画画布");
     const frames: { data: Uint8Array; delay: number }[] = [];
-    const started = performance.now();
     let previous = -1;
     for (let index = 0; index < count; index += 1) {
-      const next = started + index * interval;
-      await new Promise(resolve => setTimeout(resolve, Math.max(0, next - performance.now())));
+      const time = index * interval;
+      for (const animation of animations) animation.currentTime = time;
+      await new Promise<void>((resolve) => animationWindow.requestAnimationFrame(() => resolve()));
+      const snapshot = svg.cloneNode(true) as SVGSVGElement;
+      const snapshotElements = [snapshot, ...Array.from(snapshot.querySelectorAll("*"))];
+      const computedStyles = animationWindow.getComputedStyle.bind(animationWindow);
+      for (const [target, properties] of animatedProperties) {
+        const targetIndex = svgElements.indexOf(target);
+        const copy = snapshotElements[targetIndex];
+        if (!copy) continue;
+        const computed = computedStyles(target);
+        for (const property of properties) {
+          const name = property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+          const value = computed.getPropertyValue(name);
+          if (value) (copy as SVGElement).style.setProperty(name, value, "important");
+        }
+      }
+      const frozenAnimations = frameDocument.createElementNS("http://www.w3.org/2000/svg", "style");
+      frozenAnimations.textContent = "*,*::before,*::after{animation:none!important;transition:none!important}";
+      snapshot.insertBefore(frozenAnimations, snapshot.firstChild);
+      const snapshotUrl = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(snapshot)], { type: "image/svg+xml" }));
+      const image = new Image();
+      try {
+        image.src = snapshotUrl;
+        await image.decode();
+      } finally {
+        URL.revokeObjectURL(snapshotUrl);
+      }
       context.clearRect(0, 0, width, height);
       context.drawImage(image, 0, 0, width, height);
       const pixels = context.getImageData(0, 0, width, height);
@@ -1553,7 +1627,7 @@ async function animatedSvgCompress(item: ImageItem, settings: CompressionSetting
     });
     return { blob: new Blob([new Uint8Array(result.data)], { type: result.type }), width, height, strategy: "SVG animation to " + type.split("/")[1].toUpperCase() };
   } finally {
-    URL.revokeObjectURL(url);
+    iframe.remove();
   }
 }
 
