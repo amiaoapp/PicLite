@@ -1,6 +1,8 @@
 import { DEFAULT_CLIPBOARD_SOURCE_SETTINGS, normalizeClipboardExcludedApps } from "./clipboard-source-settings.ts";
 import { DEFAULT_INTERFACE_TYPOGRAPHY, normalizeInterfaceTypography } from "../app/interface-typography.ts";
+import { DEFAULT_VIDEO_PRESET, normalizeVideoPreset } from "../app/video-formats.ts";
 import { floatingRadius } from "./floating-appearance.ts";
+import type { VideoPreset } from "../app/video-formats";
 import type { Appearance, ColorTheme, DesktopSettings, ImageFormat, Language, OptimisationPreset, UpdateCheckFrequency } from "./clop-types";
 
 const SETTINGS_KEY = "piclite.desktop.clop-settings.v1";
@@ -21,6 +23,9 @@ export const DEFAULT_SETTINGS: DesktopSettings = {
   ...DEFAULT_CLIPBOARD_SOURCE_SETTINGS,
   clipboardImageData: true,
   clipboardImageFiles: true,
+  clipboardVideoEnabled: false,
+  clipboardVideoMaxMb: 200,
+  customFfmpegPath: "",
   keepClipboardResults: false,
   filePlacement: "same-folder",
   outputFolder: "",
@@ -84,6 +89,7 @@ export const DEFAULT_SETTINGS: DesktopSettings = {
     preventLarger: true,
     targetSizeKb: 0,
   },
+  videoPreset: DEFAULT_VIDEO_PRESET,
 };
 
 function validFormat(value: unknown): value is ImageFormat {
@@ -145,10 +151,25 @@ export function loadSettings(): DesktopSettings {
       parsed.pauseAutomaticOptimisations = false;
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(parsed));
     }
-    const mainPreferences = JSON.parse(localStorage.getItem(MAIN_DESKTOP_PREFERENCES_KEY) || "{}") as Partial<{ language: Language; theme: Appearance; colorTheme: ColorTheme; autoCheckUpdates: boolean; updateCheckFrequency: UpdateCheckFrequency; showInTaskbarDock: boolean; allowFloatingCapture: boolean; clipboardWatcherEnabled: boolean; clipboardExcludeOffice: boolean; clipboardExcludedApps: string[]; autoCopyDropResults: boolean; shortcutsEnabled: boolean; shortcutDock: string; shortcutPaste: string; shortcutShow: string; shortcutGallery: string; shortcutUpload: string; renameTemplate: string }>;
+    const mainPreferences = JSON.parse(localStorage.getItem(MAIN_DESKTOP_PREFERENCES_KEY) || "{}") as Partial<{ language: Language; theme: Appearance; colorTheme: ColorTheme; autoCheckUpdates: boolean; updateCheckFrequency: UpdateCheckFrequency; showInTaskbarDock: boolean; allowFloatingCapture: boolean; clipboardWatcherEnabled: boolean; clipboardExcludeOffice: boolean; clipboardExcludedApps: string[]; clipboardVideoEnabled: boolean; clipboardVideoMaxMb: number; customFfmpegPath: string; videoPreset: Partial<VideoPreset>; autoCopyDropResults: boolean; shortcutsEnabled: boolean; shortcutDock: string; shortcutPaste: string; shortcutShow: string; shortcutGallery: string; shortcutUpload: string; renameTemplate: string }>;
     const preset = { ...DEFAULT_SETTINGS.preset, ...(parsed.preset || {}) } as OptimisationPreset;
     if (preset.mode !== "manual") preset.mode = "auto";
     if (!validFormat(preset.format)) preset.format = "keep";
+    const clipboardVideoEnabled = typeof mainPreferences.clipboardVideoEnabled === "boolean"
+      ? mainPreferences.clipboardVideoEnabled
+      : typeof parsed.clipboardVideoEnabled === "boolean"
+        ? parsed.clipboardVideoEnabled
+        : DEFAULT_SETTINGS.clipboardVideoEnabled;
+    const rawClipboardVideoMaxMb = Number(mainPreferences.clipboardVideoMaxMb ?? parsed.clipboardVideoMaxMb);
+    const clipboardVideoMaxMb = Number.isFinite(rawClipboardVideoMaxMb) && rawClipboardVideoMaxMb > 0
+      ? Math.max(1, Math.min(10_240, Math.round(rawClipboardVideoMaxMb)))
+      : DEFAULT_SETTINGS.clipboardVideoMaxMb;
+    const customFfmpegPath = typeof mainPreferences.customFfmpegPath === "string"
+      ? mainPreferences.customFfmpegPath
+      : typeof parsed.customFfmpegPath === "string"
+        ? parsed.customFfmpegPath
+        : DEFAULT_SETTINGS.customFfmpegPath;
+    const videoPreset = normalizeVideoPreset(mainPreferences.videoPreset ?? parsed.videoPreset);
     const clipboardOptimiser = repairWindowsClipboardPreference(
       parsed,
       mainPreferences as Record<string, unknown>,
@@ -169,6 +190,10 @@ export function loadSettings(): DesktopSettings {
       clipboardOptimiser,
       clipboardExcludeOffice: mainPreferences.clipboardExcludeOffice ?? parsed.clipboardExcludeOffice ?? true,
       clipboardExcludedApps: normalizeClipboardExcludedApps(mainPreferences.clipboardExcludedApps ?? parsed.clipboardExcludedApps),
+      clipboardVideoEnabled,
+      clipboardVideoMaxMb,
+      customFfmpegPath,
+      videoPreset,
       updateCheckFrequency: validUpdateCheckFrequency(mainPreferences.updateCheckFrequency)
         ? mainPreferences.updateCheckFrequency
         : validUpdateCheckFrequency(parsed.updateCheckFrequency)
@@ -228,6 +253,10 @@ export function saveSettings(settings: DesktopSettings) {
       clipboardWatcherEnabled: settings.clipboardOptimiser,
       clipboardExcludeOffice: settings.clipboardExcludeOffice,
       clipboardExcludedApps: settings.clipboardExcludedApps,
+      clipboardVideoEnabled: settings.clipboardVideoEnabled,
+      clipboardVideoMaxMb: settings.clipboardVideoMaxMb,
+      customFfmpegPath: settings.customFfmpegPath,
+      videoPreset: normalizeVideoPreset(settings.videoPreset),
       autoCopyDropResults: settings.autoCopyDropResults,
       shortcutsEnabled: settings.shortcutsEnabled,
       shortcutDock: settings.shortcutToggleDropzone,

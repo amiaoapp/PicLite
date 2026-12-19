@@ -1,5 +1,15 @@
 import type { DesktopUpdateBridge } from "./update-types";
 import type { ClipboardImageMetadata, ClipboardImagePayload } from "../app/clipboard-image";
+import type {
+  ExportCachedVideoRequest,
+  FfmpegStatus,
+  VideoCompressRequest,
+  VideoCompressResult,
+  VideoOutputFormat,
+  VideoPreset,
+  VideoProbeResult,
+  VideoProgressEvent,
+} from "../app/video-formats";
 export type Language = "zh" | "en";
 export type Appearance = "system" | "light" | "dark";
 export type ColorTheme = "graphite" | "mist" | "violet" | "green" | "white";
@@ -65,6 +75,9 @@ export type DesktopSettings = {
   clipboardExcludedApps: string[];
   clipboardImageData: boolean;
   clipboardImageFiles: boolean;
+  clipboardVideoEnabled: boolean;
+  clipboardVideoMaxMb: number;
+  customFfmpegPath: string;
   keepClipboardResults: boolean;
   filePlacement: FilePlacement;
   outputFolder: string;
@@ -109,6 +122,7 @@ export type DesktopSettings = {
   shortcutShowGallery: string;
   shortcutUploadCurrent: string;
   preset: OptimisationPreset;
+  videoPreset: VideoPreset;
 };
 
 export type QuickCompressSettings = {
@@ -223,6 +237,8 @@ export type WatcherSettings = {
   maxHeight: number;
   stripMetadata: boolean;
   preventLarger: boolean;
+  includeVideos?: boolean;
+  videoFormat?: "preset" | VideoOutputFormat;
 };
 
 export type NativeImage = { name: string; type: string; path: string; data: Uint8Array; previewData?: Uint8Array; previewType?: string; width?: number; height?: number };
@@ -254,6 +270,7 @@ export type PicLiteBridge = DesktopUpdateBridge & {
   finishCropEditor: (request: string, edit: { x: number; y: number; width: number; height: number; outputWidth: number; outputHeight: number } | null) => Promise<void>;
   copyImagePath: (path: string, asFile?: boolean) => Promise<void>;
   selectImages: () => Promise<NativeImage[]>;
+  selectMediaPaths?: () => Promise<string[]>;
   readImagesFromPaths: (paths: string[]) => Promise<NativeImage[]>;
   selectFolder: (kind: "input" | "output" | "export") => Promise<string | null>;
   validateWatcher: (settings: WatcherSettings) => Promise<{ ok: boolean; error?: string }>;
@@ -265,6 +282,14 @@ export type PicLiteBridge = DesktopUpdateBridge & {
   compressImageWithWatermarkData: (data: Uint8Array, fileName: string, settings: QuickCompressSettings, watermark: NativeImageWatermark) => Promise<CompressedAnimationData>;
   compressAnimationData: (data: Uint8Array, fileName: string, settings: QuickCompressSettings) => Promise<CompressedAnimationData>;
   compressAnimationWithWatermarkData: (data: Uint8Array, fileName: string, settings: QuickCompressSettings, watermark: NativeAnimationWatermark) => Promise<CompressedAnimationData>;
+  getFfmpegStatus: (customPath?: string, forceRefresh?: boolean) => Promise<FfmpegStatus>;
+  probeVideo: (path: string, customFfmpegPath?: string) => Promise<VideoProbeResult>;
+  compressVideo: (request: VideoCompressRequest) => Promise<VideoCompressResult>;
+  cancelVideoJob: (jobId: string) => Promise<boolean>;
+  exportCachedVideo?: (request: ExportCachedVideoRequest) => Promise<string>;
+  deleteCachedVideo?: (path: string) => Promise<boolean>;
+  selectVideos: (customFfmpegPath?: string) => Promise<VideoProbeResult[]>;
+  toAssetUrl?: (path: string) => string;
   configureGlobalShortcuts: (bindings: { enabled: boolean; toggleDropzone: string; optimiseClipboard: string; showMain: string; showGallery?: string; uploadCurrent?: string }) => Promise<void>;
   cleanupOptimisedFiles: (payload: { folder: string; suffix: string; olderThanSeconds: number }) => Promise<{ deleted: number }>;
   previewBatchRename: (request: BatchRenameRequest) => Promise<BatchRenameResult>;
@@ -279,14 +304,14 @@ export type PicLiteBridge = DesktopUpdateBridge & {
   saveImportedFont: (family: string, data: Uint8Array) => Promise<void>;
   listSystemFonts: () => Promise<Array<{ family: string; path: string; faceIndex: number }>>;
   readSystemFont: (path: string, faceIndex: number) => Promise<{ data: Uint8Array }>;
-  updateDesktopPreferences: (preferences: { minimizeToTray: boolean; showInTaskbarDock?: boolean; clipboardWatcherEnabled: boolean; clipboardExcludeOffice: boolean; clipboardExcludedApps: string[]; language?: Language }) => Promise<void>;
+  updateDesktopPreferences: (preferences: { minimizeToTray: boolean; showInTaskbarDock?: boolean; clipboardWatcherEnabled: boolean; clipboardExcludeOffice: boolean; clipboardExcludedApps: string[]; clipboardVideoEnabled?: boolean; clipboardVideoMaxMb?: number; customFfmpegPath?: string; videoPreset?: VideoPreset; language?: Language }) => Promise<void>;
   setWindowTheme: (theme: Appearance) => Promise<void>;
   setWindowMaterial?: (options: { enabled: boolean; radius?: number }) => Promise<WindowMaterialState>;
   startDragging: () => Promise<void>;
   startResizeDragging: (direction: "SouthEast") => Promise<void>;
   showMainWindow: () => Promise<void>;
   showGalleryWindow: () => Promise<void>;
-  showPreferencesWindow: (section?: "general" | "clipboard" | "files" | "images" | "dropzone" | "zones" | "floating" | "hosting" | "plugins" | "shortcuts" | "about" | "sponsor") => Promise<void>;
+  showPreferencesWindow: (section?: "general" | "clipboard" | "files" | "images" | "video" | "dropzone" | "zones" | "floating" | "hosting" | "plugins" | "shortcuts" | "about" | "sponsor") => Promise<void>;
   showDropzoneWindow: () => Promise<void>;
   setFloatingToggleRegion: (region: { x: number; y: number; width: number; height: number } | null, control?: "click-through" | "collapse") => Promise<void>;
   setFloatingCollapsed: (collapsed: boolean) => Promise<void>;
@@ -306,5 +331,6 @@ export type PicLiteBridge = DesktopUpdateBridge & {
   onClipboardImage: (callback: (data: Uint8Array, metadata?: ClipboardImageMetadata) => void) => () => void;
   onClipboardPaths: (callback: (paths: string[]) => void) => () => void;
   onWatcherEvent: (callback: (event: { type: string; message?: string; file?: string; output?: string; originalBytes?: number; outputBytes?: number; time: number }) => void) => () => void;
+  onVideoProgress: (callback: (event: VideoProgressEvent) => void) => () => void;
   onWindowResized: (callback: (size: { width: number; height: number }) => void) => () => void;
 };

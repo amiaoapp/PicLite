@@ -4,6 +4,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import packageManifest from "../package.json";
 import type { SystemMemory } from "../app/batch-compression";
+import { SUPPORTED_IMAGE_PATH } from "../app/image-formats";
+import { isVideoPath, type VideoProgressEvent } from "../app/video-formats";
 import type { UpdateProgress } from "./update-types";
 
 type EncodedImage = { name: string; type: string; path: string; data: string; previewData?: string; previewType?: string; width?: number; height?: number };
@@ -42,10 +44,12 @@ function platformName() {
   return "linux";
 }
 
-import { SUPPORTED_IMAGE_PATH } from "../app/image-formats";
+function isImagePath(path: string) {
+  return SUPPORTED_IMAGE_PATH.test(path.split(/[\\/]/).pop() || path);
+}
 
-function imagePathsOnly(paths: string[]) {
-  return paths.filter((path) => SUPPORTED_IMAGE_PATH.test(path.split(/[\\/]/).pop() || path));
+function mediaPathsOnly(paths: string[]) {
+  return paths.filter((path) => isImagePath(path) || isVideoPath(path));
 }
 
 if ("__TAURI_INTERNALS__" in window) {
@@ -91,6 +95,7 @@ if ("__TAURI_INTERNALS__" in window) {
       const images = await invoke<EncodedImage[]>("select_images");
       return images.map((image) => ({ ...image, data: decodeBase64(image.data), previewData: image.previewData ? decodeBase64(image.previewData) : undefined }));
     },
+    selectMediaPaths: () => invoke<string[]>("select_media_paths"),
     selectImageEntries: async () => {
       const images = await invoke<EncodedImageEntry[]>("select_image_entries");
       return images.map((image) => ({
@@ -104,6 +109,16 @@ if ("__TAURI_INTERNALS__" in window) {
         ...image,
         thumbnailData: image.thumbnailData ? decodeBase64(image.thumbnailData) : new Uint8Array(),
       }));
+    },
+    selectMediaFolder: async () => {
+      const result = await invoke<{ images: EncodedImageEntry[]; videoPaths: string[] }>("select_media_folder");
+      return {
+        images: (result.images || []).map((image) => ({
+          ...image,
+          thumbnailData: image.thumbnailData ? decodeBase64(image.thumbnailData) : new Uint8Array(),
+        })),
+        videoPaths: Array.isArray(result.videoPaths) ? result.videoPaths : [],
+      };
     },
     readImagesFromPaths: async (paths) => {
       const images = await invoke<EncodedImage[]>("read_images_from_paths", { paths });
@@ -151,6 +166,27 @@ if ("__TAURI_INTERNALS__" in window) {
       });
       return { ...result, data: decodeBase64(result.data) };
     },
+    getFfmpegStatus: (customPath, forceRefresh = false) =>
+      invoke("get_ffmpeg_status", {
+        customPath: customPath === undefined ? undefined : customPath.trim(),
+        forceRefresh,
+      }),
+    probeVideo: (path, customFfmpegPath) =>
+      invoke("probe_video", {
+        path,
+        customFfmpegPath: customFfmpegPath === undefined ? undefined : customFfmpegPath.trim(),
+      }),
+    compressVideo: (request) => invoke("compress_video", { request }),
+    cancelVideoJob: (jobId) => invoke("cancel_video_job", { jobId }),
+    exportCachedVideo: (request) => invoke("export_cached_video", { request }),
+    deleteCachedVideo: (path) => invoke("delete_cached_video", { path }),
+    selectVideos: (customFfmpegPath) =>
+      invoke("select_videos", {
+        customFfmpegPath: customFfmpegPath === undefined ? undefined : customFfmpegPath.trim(),
+      }),
+    // assetProtocol is intentionally disabled in tauri.conf.json; return "" so
+    // WebView2 uses the FFmpeg thumbnail + system-player preview without 404s.
+    toAssetUrl: () => "",
     configureGlobalShortcuts: (bindings) => invoke("configure_global_shortcuts", { bindings }),
     cleanupOptimisedFiles: (payload) => invoke("cleanup_optimised_files", { request: payload }),
     previewBatchRename: (request) => invoke("preview_batch_rename", { request }),
@@ -215,7 +251,7 @@ if ("__TAURI_INTERNALS__" in window) {
       let disposed = false;
       void currentWebview.onDragDropEvent((event) => {
         if (event.payload.type === "drop") {
-          const paths = imagePathsOnly(event.payload.paths);
+          const paths = mediaPathsOnly(event.payload.paths);
           callback(paths.length ? { type: "drop", paths } : { type: "leave" });
         }
         else if (event.payload.type === "over") callback({ type: "over" });
@@ -306,6 +342,18 @@ if ("__TAURI_INTERNALS__" in window) {
         unlisten?.();
       };
     },
+    onVideoProgress: (callback) => {
+      let unlisten: (() => void) | undefined;
+      let disposed = false;
+      void listen<VideoProgressEvent>("video:progress", (event) => callback(event.payload)).then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      });
+      return () => {
+        disposed = true;
+        unlisten?.();
+      };
+    },
     onWindowResized: (callback) => {
       let unlisten: (() => void) | undefined;
       let disposed = false;
@@ -352,8 +400,10 @@ if ("__TAURI_INTERNALS__" in window) {
     copyImagePath: noop,
     copyText: noop,
     selectImages: async () => [],
+    selectMediaPaths: async () => [],
     selectImageEntries: async () => [],
     selectImageFolderEntries: async () => [],
+    selectMediaFolder: async () => ({ images: [], videoPaths: [] }),
     readImageEntriesFromPaths: async () => [],
     previewBatchRename: async () => { throw new Error("Desktop app required"); },
     applyBatchRename: async () => { throw new Error("Desktop app required"); },
@@ -371,6 +421,14 @@ if ("__TAURI_INTERNALS__" in window) {
     compressImageWithWatermarkData: async () => { throw new Error("Native image watermarking requires the desktop app"); },
     compressAnimationData: async () => { throw new Error("Animated WebP encoding requires the desktop app"); },
     compressAnimationWithWatermarkData: async () => { throw new Error("Animated watermarking requires the desktop app"); },
+    getFfmpegStatus: async () => ({ available: false, hwEncoders: [], error: "FFmpeg video compression requires the desktop app" }),
+    probeVideo: async () => { throw new Error("Video compression requires the desktop app"); },
+    compressVideo: async () => { throw new Error("Video compression requires the desktop app"); },
+    cancelVideoJob: async () => false,
+    exportCachedVideo: async () => { throw new Error("Video compression requires the desktop app"); },
+    deleteCachedVideo: async () => false,
+    selectVideos: async () => [],
+    toAssetUrl: () => "",
     configureGlobalShortcuts: noop,
     cleanupOptimisedFiles: async () => ({ deleted: 0 }),
     revealPath: noop,
@@ -420,6 +478,7 @@ if ("__TAURI_INTERNALS__" in window) {
     onClipboardPaths: () => () => undefined,
     onCornerDrop: () => () => undefined,
     onWatcherEvent: () => () => undefined,
+    onVideoProgress: () => () => undefined,
     onWindowResized: () => () => undefined,
   };
 }

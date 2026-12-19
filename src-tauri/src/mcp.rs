@@ -27,7 +27,24 @@ fn tools() -> Value {
             "config":{"type":"object","description":"Optional img2banner-compatible config overrides: canvasW/canvasH, innerSize, zoom, transparent, bgColor, bgPadding, borderType/borderWidth/borderColor/borderRadius, enableShadow/shadowColor/shadowBlur. Default 1200x800 transparent, centered image."},
             "outputPath":{"type":"string","description":"Optional absolute destination path for PNG output"}
         }), json!(["imagePath"])),
-        tool("piclite_inspect", "Inspect a local image's dimensions, format, size and animation status without modifying it.", json!({"path":{"type":"string"}}), json!(["path"]))
+        tool("piclite_inspect", "Inspect a local image or video's dimensions, format, size and animation or media metadata without modifying it.", json!({"path":{"type":"string"}}), json!(["path"])),
+        tool("piclite_compress_video", "Compress or convert a local video file using FFmpeg. Writes a new file and never overwrites the source.", json!({
+            "path":{"type":"string","description":"Absolute path to the source video file"},
+            "mode":{"type":"string","enum":["lossless","balanced","smaller","manual"],"description":"Compression preset mode (default: balanced)"},
+            "format":{"type":"string","enum":["keep","mp4","webm","gif"],"description":"Output format (default: keep)"},
+            "quality":{"type":"integer","minimum":1,"maximum":100,"description":"Manual mode quality 1-100 (default: 75)"},
+            "targetSizeMb":{"type":"number","minimum":0,"maximum":10240,"description":"Target output size in MB (0 disables 2-pass target sizing)"},
+            "maxWidth":{"type":"integer","minimum":0,"maximum":7680,"description":"Maximum output width in pixels (0 = uncapped)"},
+            "maxHeight":{"type":"integer","minimum":0,"maximum":4320,"description":"Maximum output height in pixels (0 = uncapped)"},
+            "scale":{"type":"number","minimum":1,"maximum":100,"description":"Output dimension percentage (default: 100)"},
+            "maxFps":{"type":"number","minimum":0,"maximum":240,"description":"Maximum output frame rate (0 = keep original)"},
+            "audioMode":{"type":"string","enum":["keep","compress","mute"],"description":"Audio mode (default: compress)"},
+            "stripMetadata":{"type":"boolean","description":"Strip container metadata and chapters (default: true)"},
+            "hardwareAccel":{"type":"boolean","description":"Use detected hardware encoder when available (default: true)"},
+            "preventLarger":{"type":"boolean","description":"Keep original when ordinary compression yields a larger file (default: true)"},
+            "outputDirectory":{"type":"string","description":"Optional absolute output directory (default: source directory)"},
+            "exportSuffix":{"type":"string","description":"Optional filename suffix (default: -piclite)"}
+        }), json!(["path"]))
     ])
 }
 // Integrate boundary pixels on an 8x8 grid; skip sampling for pixels entirely
@@ -337,11 +354,72 @@ fn validate_compression_arguments(args: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+fn validate_video_compression_arguments(args: &Value) -> Result<(), String> {
+    if !args.is_object() {
+        return Err("arguments must be an object".into());
+    }
+    for key in ["quality", "maxWidth", "maxHeight"] {
+        if args.get(key).is_some_and(|value| value.as_u64().is_none()) {
+            return Err(format!("{key} must be a non-negative integer"));
+        }
+    }
+    for key in ["targetSizeMb", "scale", "maxFps"] {
+        if args.get(key).is_some_and(|value| value.as_f64().is_none()) {
+            return Err(format!("{key} must be a number"));
+        }
+    }
+    if args.get("customFfmpegPath").is_some() {
+        return Err("customFfmpegPath is not supported via MCP; set PICLITE_FFMPEG_PATH in the host environment instead".into());
+    }
+    for key in [
+        "path",
+        "mode",
+        "format",
+        "audioMode",
+        "outputDirectory",
+        "exportSuffix",
+    ] {
+        if args.get(key).is_some_and(|value| !value.is_string()) {
+            return Err(format!("{key} must be a string"));
+        }
+    }
+    for key in ["stripMetadata", "hardwareAccel", "preventLarger"] {
+        if args.get(key).is_some_and(|value| !value.is_boolean()) {
+            return Err(format!("{key} must be a boolean"));
+        }
+    }
+    Ok(())
+}
+
 fn call(name: &str, args: Value) -> Result<Value, String> {
     match name {
         "piclite_create_cover" => create_cover(&args),
         "piclite_inspect" => {
             let path = args["path"].as_str().ok_or("path is required")?;
+            let target = Path::new(path);
+            if !target.is_absolute() {
+                return Err("path must be absolute".into());
+            }
+            if crate::video::is_video_path(target) {
+                let probe = crate::video::probe_video_with_options(target, None, None, false)?;
+                return Ok(json!({
+                    "kind": "video",
+                    "path": probe.path,
+                    "name": probe.name,
+                    "bytes": probe.size_bytes,
+                    "sizeBytes": probe.size_bytes,
+                    "width": probe.width,
+                    "height": probe.height,
+                    "durationSecs": probe.duration_secs,
+                    "fps": probe.fps,
+                    "bitrateBps": probe.bitrate_bps,
+                    "videoCodec": probe.video_codec,
+                    "audioCodec": probe.audio_codec,
+                    "hasAudio": probe.has_audio,
+                    "format": probe.format_name,
+                    "formatName": probe.format_name
+                }));
+            }
             let bytes = fs::read(path).map_err(|e| e.to_string())?;
             if bytes.len() > 256 * 1024 * 1024 {
                 return Err("Image exceeds 256 MB".into());
@@ -397,6 +475,84 @@ fn call(name: &str, args: Value) -> Result<Value, String> {
             }
             let settings: QuickCompressSettings = serde_json::from_value(json!({"mode":"manual","quality":quality,"scale":scale,"format":format,"stripMetadata":true,"preventLarger":name != "piclite_convert","exportMode":if args["outputDirectory"].is_string(){"fixed-folder"}else{"same-folder"},"fixedFolder":args["outputDirectory"],"exportSuffix":"-piclite","targetSizeKb":target})).map_err(|e|e.to_string())?;
             let result = tauri::async_runtime::block_on(quick_compress_paths(paths, settings))?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+        "piclite_compress_video" => {
+            validate_video_compression_arguments(&args)?;
+            let path = args["path"].as_str().ok_or("path is required")?;
+            let source_path = Path::new(path);
+            if !source_path.is_absolute() {
+                return Err("path must be absolute".into());
+            }
+            if !crate::video::is_video_path(source_path) {
+                return Err("path must be a supported video file".into());
+            }
+            let mode = args["mode"].as_str().unwrap_or("balanced");
+            let format = args["format"].as_str().unwrap_or("keep");
+            let audio_mode = args["audioMode"].as_str().unwrap_or("compress");
+            let quality = args["quality"].as_u64().unwrap_or(75);
+            let target_size_mb = args["targetSizeMb"].as_f64().unwrap_or(0.0);
+            let max_width = args["maxWidth"].as_u64().unwrap_or(0);
+            let max_height = args["maxHeight"].as_u64().unwrap_or(0);
+            let scale = args["scale"].as_f64().unwrap_or(100.0);
+            let max_fps = args["maxFps"].as_f64().unwrap_or(0.0);
+            if !["lossless", "balanced", "smaller", "manual"].contains(&mode)
+                || !["keep", "mp4", "webm", "gif"].contains(&format)
+                || !["keep", "compress", "mute"].contains(&audio_mode)
+                || !(1..=100).contains(&quality)
+                || !target_size_mb.is_finite()
+                || !(0.0..=10240.0).contains(&target_size_mb)
+                || max_width > 7680
+                || max_height > 4320
+                || !scale.is_finite()
+                || !(1.0..=100.0).contains(&scale)
+                || !max_fps.is_finite()
+                || !(0.0..=240.0).contains(&max_fps)
+            {
+                return Err("Invalid video compression options".into());
+            }
+            let output_directory = args["outputDirectory"].as_str().map(str::to_string);
+            if let Some(dir) = output_directory.as_deref() {
+                if !Path::new(dir).is_absolute() {
+                    return Err("outputDirectory must be absolute".into());
+                }
+            }
+            let request = crate::video::VideoCompressRequest {
+                job_id: format!("mcp-video-{}", now_ms()),
+                source_path: path.to_string(),
+                mode: mode.to_string(),
+                format: format.to_string(),
+                quality: quality as u8,
+                target_size_mb,
+                max_width: max_width as u32,
+                max_height: max_height as u32,
+                scale,
+                max_fps,
+                audio_mode: audio_mode.to_string(),
+                strip_metadata: args["stripMetadata"].as_bool().unwrap_or(true),
+                hardware_accel: args["hardwareAccel"].as_bool().unwrap_or(true),
+                prevent_larger: args["preventLarger"].as_bool().unwrap_or(true),
+                export_mode: if output_directory.is_some() {
+                    "fixed-folder".to_string()
+                } else {
+                    "same-folder".to_string()
+                },
+                export_suffix: args["exportSuffix"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| Some("-piclite".to_string())),
+                fixed_folder: output_directory,
+                custom_ffmpeg_path: None,
+            };
+            let result = crate::video::compress_video_with_options(
+                request,
+                |_| {},
+                Arc::new(crate::video::VideoJobRegistry::default()),
+                None,
+                None,
+                false,
+                |_| {},
+            )?;
             serde_json::to_value(result).map_err(|e| e.to_string())
         }
         _ => Err(format!("Unknown tool: {name}")),
@@ -615,8 +771,91 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            4
+            5
         );
         assert!(call("piclite_compress", json!({"paths":["relative.png"]})).is_err());
+        assert!(call("piclite_inspect", json!({"path":"relative.mp4"})).is_err());
+        assert!(call("piclite_compress_video", json!({"path":"relative.mp4"})).is_err());
+        assert!(call(
+            "piclite_compress_video",
+            json!({"path": std::env::temp_dir().join("image.png")})
+        )
+        .is_err());
+        assert!(call(
+            "piclite_compress_video",
+            json!({"path": std::env::temp_dir().join("x.mp4"), "customFfmpegPath": "/bin/sh"})
+        )
+        .is_err());
+        assert!(call(
+            "piclite_compress_video",
+            json!({"path": std::env::temp_dir().join("x.mp4"), "mode": "invalid"})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn mcp_inspect_and_compress_video_end_to_end() {
+        let Some(ffmpeg) = crate::video::find_ffmpeg(None) else {
+            if std::env::var("PICLITE_REQUIRE_FFMPEG_TESTS").as_deref() == Ok("1") {
+                panic!("PICLITE_REQUIRE_FFMPEG_TESTS=1 but FFmpeg is not installed");
+            }
+            eprintln!("skipping MCP FFmpeg integration test: ffmpeg not installed on this runner");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("piclite-mcp-video-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("clip.mp4");
+        let mut cmd = std::process::Command::new(&ffmpeg);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let status = cmd
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=1:size=320x240:rate=24",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "8",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let inspected = call("piclite_inspect", json!({"path": source})).unwrap();
+        assert_eq!(inspected["kind"], "video");
+        assert_eq!(inspected["width"], 320);
+        assert_eq!(inspected["height"], 240);
+        assert_eq!(inspected["videoCodec"], "h264");
+
+        let compressed = call(
+            "piclite_compress_video",
+            json!({
+                "path": source,
+                "mode": "balanced",
+                "format": "mp4",
+                "preventLarger": false,
+                "hardwareAccel": false
+            }),
+        )
+        .unwrap();
+        assert_eq!(compressed["format"], "mp4");
+        assert_eq!(compressed["cancelled"], false);
+        assert!(Path::new(compressed["output"].as_str().unwrap()).is_file());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
