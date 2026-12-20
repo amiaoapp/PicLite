@@ -42,30 +42,121 @@ fn read_macos(board: &objc2_app_kit::NSPasteboard) -> Result<Option<ClipboardIma
 }
 pub(super) fn read_encoded() -> Result<Option<ClipboardImage>, String> {
     #[cfg(target_os = "macos")]
-    { objc2::rc::autoreleasepool(|_| read_macos(&objc2_app_kit::NSPasteboard::generalPasteboard())) }
+    {
+        objc2::rc::autoreleasepool(
+            |_| read_macos(&objc2_app_kit::NSPasteboard::generalPasteboard()),
+        )
+    }
     #[cfg(target_os = "windows")]
     {
-        if let Some(image) = read_windows_result()? { return Ok(Some(image)); }
+        if let Some(image) = read_windows_result()? {
+            return Ok(Some(image));
+        }
         Ok(None)
     }
     #[cfg(target_os = "linux")]
     {
-        if let Some(paths) = clipboard_file_image_paths()? {
-            return paths.first().map(|path| read_image_file(Path::new(path))).transpose();
+        read_linux_encoded(false)
+    }
+}
+
+/// Background polling must not invoke `wl-paste` in a GNOME Wayland session,
+/// where its temporary window can steal focus. Use XWayland when available.
+pub(super) fn read_encoded_for_monitor() -> Result<Option<ClipboardImage>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let is_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+        if is_wayland {
+            return read_linux_encoded(true);
         }
-        for (program, list_args, type_args) in [
-            ("wl-paste",vec!["--list-types"],vec!["--no-newline","--type"]),
-            ("xclip",vec!["-selection","clipboard","-o","-t","TARGETS"],vec!["-selection","clipboard","-o","-t"]),
+    }
+    read_encoded()
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_encoded(wayland_background: bool) -> Result<Option<ClipboardImage>, String> {
+    if let Some(paths) = clipboard_file_image_paths()? {
+        return paths
+            .first()
+            .map(|path| read_image_file(Path::new(path)))
+            .transpose();
+    }
+    let readers = linux_clipboard_readers(
+        wayland_background,
+        std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        std::env::var_os("DISPLAY").is_some(),
+    );
+    for reader in readers {
+        let (program, list_args, type_args) = match reader {
+            LinuxClipboardReader::Wayland => (
+                "wl-paste",
+                &["--list-types"][..],
+                &["--no-newline", "--type"][..],
+            ),
+            LinuxClipboardReader::X11 => (
+                "xclip",
+                &["-selection", "clipboard", "-o", "-t", "TARGETS"][..],
+                &["-selection", "clipboard", "-o", "-t"][..],
+            ),
+        };
+        let Ok(types) = Command::new(program).args(list_args).output() else {
+            continue;
+        };
+        if !types.status.success() {
+            continue;
+        }
+        for mime in [
+            "image/webp",
+            "image/jpeg",
+            "image/png",
+            "image/gif",
+            "image/avif",
+            "image/svg+xml",
+            "image/x-portable-pixmap",
+            "image/x-portable-arbitrarymap",
+            "image/tiff",
         ] {
-            let Ok(types) = Command::new(program).args(list_args).output() else { continue; };
-            if !types.status.success() { continue; }
-            for mime in ["image/webp","image/jpeg","image/png","image/gif","image/avif","image/svg+xml","image/x-portable-pixmap","image/x-portable-arbitrarymap","image/tiff"] {
-                if !String::from_utf8_lossy(&types.stdout).lines().any(|t|t.trim()==mime) {continue;}
-                let output = Command::new(program).args(&type_args).arg(mime).output().map_err(|e|e.to_string())?;
-                if output.status.success() { return encoded_payload(output.stdout,None).map(Some); }
+            if !String::from_utf8_lossy(&types.stdout)
+                .lines()
+                .any(|t| t.trim() == mime)
+            {
+                continue;
+            }
+            let output = Command::new(program)
+                .args(type_args)
+                .arg(mime)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if output.status.success() {
+                return encoded_payload(output.stdout, None).map(Some);
             }
         }
-        Ok(None)
+    }
+    Ok(None)
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinuxClipboardReader {
+    Wayland,
+    X11,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_clipboard_readers(
+    wayland_background: bool,
+    is_wayland: bool,
+    has_x11_display: bool,
+) -> &'static [LinuxClipboardReader] {
+    use LinuxClipboardReader::{Wayland, X11};
+    if wayland_background && is_wayland {
+        if has_x11_display {
+            &[X11]
+        } else {
+            &[]
+        }
+    } else {
+        &[Wayland, X11]
     }
 }
 
@@ -285,6 +376,20 @@ else { $files=New-Object Collections.Specialized.StringCollection; [void]$files.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wayland_background_reads_never_fall_back_to_wl_paste() {
+        assert_eq!(
+            linux_clipboard_readers(true, true, true),
+            &[LinuxClipboardReader::X11]
+        );
+        assert!(linux_clipboard_readers(true, true, false).is_empty());
+        assert_eq!(
+            linux_clipboard_readers(true, false, true),
+            &[LinuxClipboardReader::Wayland, LinuxClipboardReader::X11]
+        );
+    }
+
 
     #[test]
     fn encoded_format_is_detected_from_bytes_not_filename() {

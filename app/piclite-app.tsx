@@ -52,6 +52,7 @@ import { FormatConverterPlugin, ResizePlugin, type NativeOutputFormat } from "./
 import { BannerMaker } from "./banner-maker";
 import { BrowserImageTool, type BrowserToolOptions } from "./browser-image-tool";
 import { sampleSvgAnimation } from "./svg-animation";
+import { editImageMetadata, htmlImageSnippet, type ImageMetadata } from "./image-metadata";
 
 type CompressionMode = "lossless" | "balanced" | "small" | "manual";
 import { IMAGE_INPUT_ACCEPT, SUPPORTED_IMAGE_PATH, imageExtension, imageMime, isSvg, preservesSvg, type ImageOutputFormat } from "./image-formats";
@@ -512,9 +513,11 @@ type GalleryRecord = {
   sourcePath?: string;
   outputPath?: string;
   remoteUrl?: string;
+  altText?: string;
 };
 
 type GalleryViewItem = GalleryRecord & { previewUrl: string };
+type GalleryMetadataDraft = Omit<ImageMetadata, "keywords"> & { keywords: string };
 
 type WorkspacePlugin = {
   id: string;
@@ -2647,6 +2650,10 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
   const [gallerySelectedId, setGallerySelectedId] = useState<string | null>(null);
   const [galleryPreviewId, setGalleryPreviewId] = useState<string | null>(null);
   const [galleryCheckedIds, setGalleryCheckedIds] = useState<string[]>([]);
+  const [galleryAltTemplate, setGalleryAltTemplate] = useState("{name}");
+  const [galleryMetadataDraft, setGalleryMetadataDraft] = useState<GalleryMetadataDraft>({ title: "", description: "", creator: "", copyright: "", keywords: "", altText: "" });
+  const [galleryMetadataBusy, setGalleryMetadataBusy] = useState(false);
+  const [galleryBatchUploadBusy, setGalleryBatchUploadBusy] = useState(false);
   const [galleryDeleteScope, setGalleryDeleteScope] = useState<"selected" | "day" | "week" | "month" | "all">("selected");
   const [uploadSettings, setUploadSettings] = useState<UploadSettings>(loadUploadSettings);
   const [uploadSecret, setUploadSecret] = useState("");
@@ -2843,7 +2850,8 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
   }, []);
   async function moveGalleryToFolder(ids: string[], folderId: string) {
     try { await Promise.all(galleryItems.filter(item => ids.includes(item.id)).map(async item => {
-      const { previewUrl: _previewUrl, ...record } = item;
+      const record = { ...item };
+      Reflect.deleteProperty(record, "previewUrl");
       await galleryPut({ ...record, folderId });
     })); await refreshGallery(); } catch (error) { showToast(error instanceof Error ? error.message : String(error)); }
   }
@@ -3237,7 +3245,6 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
       document.documentElement.dataset.palette = desktopPreferences.colorTheme;
       document.documentElement.dataset.density = resolvedDensity;
       document.documentElement.style.colorScheme = resolvedTheme;
-      if (nativeBridge) void nativeBridge.setWindowTheme(desktopPreferences.theme).catch(() => showToast(t("系统主题同步失败，已保留应用内主题", "Could not sync the system appearance; the in-app theme is still active")));
     };
     applyAppearance();
     media.addEventListener("change", applyAppearance);
@@ -3246,7 +3253,21 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
       media.removeEventListener("change", applyAppearance);
       window.removeEventListener("resize", applyAppearance);
     };
-  }, [desktopPreferences.colorTheme, desktopPreferences.density, desktopPreferences.theme, nativeBridge, showToast, t]);
+  }, [desktopPreferences.colorTheme, desktopPreferences.density, desktopPreferences.theme]);
+
+  useEffect(() => {
+    if (!nativeBridge) return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const syncTrayTheme = () => {
+      void nativeBridge.setWindowTheme(desktopPreferences.theme).catch(() =>
+        showToast(t("系统主题同步失败，已保留应用内主题", "Could not sync the system appearance; the in-app theme is still active")),
+      );
+    };
+    syncTrayTheme();
+    if (desktopPreferences.theme !== "system") return;
+    media.addEventListener("change", syncTrayTheme);
+    return () => media.removeEventListener("change", syncTrayTheme);
+  }, [desktopPreferences.theme, nativeBridge, showToast, t]);
 
   useEffect(() => {
     window.localStorage.setItem("piclite.customPresets.v1", JSON.stringify(presets.filter((preset) => preset.custom)));
@@ -3802,7 +3823,8 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
         mimeType: record.mimeType,
         data: new Uint8Array(await record.blob.arrayBuffer()),
       });
-      await galleryPut({ ...record, remoteUrl: result.url });
+      const altText = record.altText?.trim() || record.name.replace(/\.[^.]+$/, "");
+      await galleryPut({ ...record, altText, remoteUrl: result.url });
       setGalleryRevision((current) => current + 1);
       await navigator.clipboard.writeText(result.url).catch(() => undefined);
       showToast(t("上传完成，图片链接已复制", "Upload complete; image URL copied"));
@@ -3812,6 +3834,126 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
       setUploadingId(null);
     }
   }, [nativeBridge, showToast, t, uploadSecret, uploadSettings]);
+
+  const applyGalleryAltTemplate = useCallback(async () => {
+    const selected = galleryItems.filter((item) => galleryCheckedIds.includes(item.id));
+    if (!selected.length) {
+      showToast(t("请先勾选图库图片", "Select library images first"));
+      return;
+    }
+    const template = galleryAltTemplate.trim();
+    if (!template) {
+      showToast(t("请填写 Alt 文本或文件名模板", "Enter Alt text or a filename template"));
+      return;
+    }
+    for (const item of selected) {
+      const baseName = item.name.replace(/\.[^.]+$/, "");
+      const altText = template.replaceAll("{name}", baseName).replaceAll("{filename}", item.name);
+      const record = { ...item };
+      Reflect.deleteProperty(record, "previewUrl");
+      await galleryPut({ ...record, altText });
+    }
+    setGalleryRevision((current) => current + 1);
+    showToast(t(`已为 ${selected.length} 张图片设置 Alt 文本`, `Alt text set for ${selected.length} images`));
+  }, [galleryAltTemplate, galleryCheckedIds, galleryItems, showToast, t]);
+
+  const applyGalleryMetadata = useCallback(async () => {
+    const selected = galleryItems.filter((item) => galleryCheckedIds.includes(item.id));
+    if (!selected.length) {
+      showToast(t("请先勾选图库图片", "Select library images first"));
+      return;
+    }
+    const metadata: ImageMetadata = {
+      title: galleryMetadataDraft.title?.trim(),
+      description: galleryMetadataDraft.description?.trim(),
+      creator: galleryMetadataDraft.creator?.trim(),
+      copyright: galleryMetadataDraft.copyright?.trim(),
+      keywords: galleryMetadataDraft.keywords.split(/[,，;；]/).map((value) => value.trim()).filter(Boolean),
+      altText: galleryMetadataDraft.altText?.trim(),
+    };
+    if (!Object.values(metadata).some((value) => Array.isArray(value) ? value.length > 0 : !!value)) {
+      showToast(t("至少填写一项元数据", "Enter at least one metadata value"));
+      return;
+    }
+    setGalleryMetadataBusy(true);
+    let edited = 0;
+    const failed: string[] = [];
+    try {
+      for (const item of selected) {
+        try {
+          const bytes = editImageMetadata(new Uint8Array(await item.blob.arrayBuffer()), item.mimeType, metadata);
+          const blob = new Blob([bytes], { type: item.mimeType });
+          const record = { ...item };
+          Reflect.deleteProperty(record, "previewUrl");
+          await galleryPut({
+            ...record,
+            blob,
+            outputBytes: blob.size,
+            outputPath: undefined,
+            remoteUrl: undefined,
+            altText: metadata.altText || item.altText,
+          });
+          edited += 1;
+        } catch (error) {
+          failed.push(`${item.name}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      setGalleryRevision((current) => current + 1);
+      showToast(failed.length
+        ? t(`已更新 ${edited} 张，${failed.length} 张失败`, `${edited} updated; ${failed.length} failed`)
+        : t(`已更新 ${edited} 张图片元数据`, `Updated metadata on ${edited} images`));
+      if (failed.length) console.warn("PicLite metadata updates failed", failed);
+    } finally {
+      setGalleryMetadataBusy(false);
+    }
+  }, [galleryCheckedIds, galleryItems, galleryMetadataDraft, showToast, t]);
+
+  const uploadSelectedGalleryImages = useCallback(async () => {
+    if (!nativeBridge) return;
+    const selected = galleryItems.filter((item) => galleryCheckedIds.includes(item.id));
+    if (!selected.length) {
+      showToast(t("请先勾选图库图片", "Select library images first"));
+      return;
+    }
+    if (!uploadSettings.endpoint.trim()) {
+      showToast(t("请先在应用设置中填写上传服务地址", "Enter an upload endpoint in Preferences first"));
+      void nativeBridge.showPreferencesWindow();
+      return;
+    }
+    setGalleryBatchUploadBusy(true);
+    const snippets: string[] = [];
+    let uploaded = 0;
+    try {
+      for (const item of selected) {
+        setUploadingId(item.id);
+        try {
+          const result = await nativeBridge.uploadImage({
+            ...uploadSettings,
+            secret: uploadSecret,
+            fileName: item.name,
+            mimeType: item.mimeType,
+            data: new Uint8Array(await item.blob.arrayBuffer()),
+          });
+          const altText = item.altText?.trim() || item.name.replace(/\.[^.]+$/, "");
+          const record = { ...item };
+          Reflect.deleteProperty(record, "previewUrl");
+          await galleryPut({ ...record, altText, remoteUrl: result.url });
+          snippets.push(htmlImageSnippet(result.url, altText));
+          uploaded += 1;
+        } catch (error) {
+          console.warn(`PicLite image upload failed for ${item.name}`, error);
+        }
+      }
+      setGalleryRevision((current) => current + 1);
+      if (snippets.length) await navigator.clipboard.writeText(snippets.join("\n")).catch(() => undefined);
+      showToast(uploaded === selected.length
+        ? t(`已上传 ${uploaded} 张，HTML 图片标签已复制`, `${uploaded} uploaded; HTML image tags copied`)
+        : t(`已上传 ${uploaded}/${selected.length} 张`, `Uploaded ${uploaded} of ${selected.length}`));
+    } finally {
+      setUploadingId(null);
+      setGalleryBatchUploadBusy(false);
+    }
+  }, [galleryCheckedIds, galleryItems, nativeBridge, showToast, t, uploadSecret, uploadSettings]);
 
   const saveUploadProfile = useCallback(async () => {
     if (!nativeBridge) {
@@ -3859,6 +4001,24 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
       showToast(t("链接复制失败，请手动复制", "Could not copy the URL; copy it manually"));
     }
   }, [showToast, t]);
+
+  const copyRemoteHtml = useCallback(async (record: GalleryRecord) => {
+    if (!record.remoteUrl) return;
+    const altText = record.altText?.trim() || record.name.replace(/\.[^.]+$/, "");
+    try {
+      await navigator.clipboard.writeText(htmlImageSnippet(record.remoteUrl, altText));
+      showToast(t("HTML 图片标签已复制", "HTML image tag copied"));
+    } catch {
+      showToast(t("复制失败，请检查剪贴板权限", "Could not copy; check clipboard permissions"));
+    }
+  }, [showToast, t]);
+
+  const saveGalleryAltText = useCallback(async (record: GalleryViewItem, altText: string) => {
+    const stored = { ...record };
+    Reflect.deleteProperty(stored, "previewUrl");
+    await galleryPut({ ...stored, altText });
+    setGalleryRevision((current) => current + 1);
+  }, []);
 
   const deleteGalleryResult = useCallback(async (id: string) => {
     await galleryDelete(id);
@@ -5658,6 +5818,22 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
               <button className="danger" type="button" onClick={() => void deleteGalleryBatch()}>{t("批量移除", "Remove batch")}</button>
               <small>{t("只删除图库记录，不删除本地图片", "Library records only; local images are kept")}</small>
               <select aria-label={t("将勾选图片移到文件夹", "Move selected images to folder")} value="" disabled={!galleryCheckedIds.length} onChange={event=>{if(event.target.value)void moveGalleryToFolder(galleryCheckedIds,event.target.value==="uncategorized"?"":event.target.value);}}><option value="">{t("移动到文件夹…", "Move to folder…")}</option><option value="uncategorized">{t("未分类", "Uncategorized")}</option>{libraryFolders.folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>
+              <label className="gallery-metadata-field"><span>{t("Alt 文本模板", "Alt text template")}</span><input value={galleryAltTemplate} onChange={(event) => setGalleryAltTemplate(event.target.value)} placeholder={t("{name} 使用文件名", "{name} uses the filename")} /></label>
+              <button type="button" disabled={!galleryCheckedIds.length} onClick={() => void applyGalleryAltTemplate()}>{t("应用 Alt 文本", "Apply Alt text")}</button>
+              {nativeBridge && <button type="button" disabled={!galleryCheckedIds.length || galleryBatchUploadBusy} onClick={() => void uploadSelectedGalleryImages()}>{galleryBatchUploadBusy ? t("上传中…", "Uploading…") : t("批量上传并复制 HTML", "Upload batch and copy HTML")}</button>}
+              <details className="gallery-metadata-editor">
+                <summary>{t("编辑 EXIF / XMP", "Edit EXIF / XMP")}</summary>
+                <div className="gallery-metadata-fields">
+                  <label>{t("标题", "Title")}<input value={galleryMetadataDraft.title} onChange={(event) => setGalleryMetadataDraft((current) => ({ ...current, title: event.target.value }))} /></label>
+                  <label>{t("描述", "Description")}<input value={galleryMetadataDraft.description} onChange={(event) => setGalleryMetadataDraft((current) => ({ ...current, description: event.target.value }))} /></label>
+                  <label>{t("作者", "Creator")}<input value={galleryMetadataDraft.creator} onChange={(event) => setGalleryMetadataDraft((current) => ({ ...current, creator: event.target.value }))} /></label>
+                  <label>{t("版权", "Copyright")}<input value={galleryMetadataDraft.copyright} onChange={(event) => setGalleryMetadataDraft((current) => ({ ...current, copyright: event.target.value }))} /></label>
+                  <label>{t("关键词（逗号分隔）", "Keywords (comma separated)")}<input value={galleryMetadataDraft.keywords} onChange={(event) => setGalleryMetadataDraft((current) => ({ ...current, keywords: event.target.value }))} /></label>
+                  <label>{t("Alt 文本", "Alt text")}<input value={galleryMetadataDraft.altText} onChange={(event) => setGalleryMetadataDraft((current) => ({ ...current, altText: event.target.value }))} /></label>
+                  <button type="button" disabled={!galleryCheckedIds.length || galleryMetadataBusy} onClick={() => void applyGalleryMetadata()}>{galleryMetadataBusy ? t("处理中…", "Updating…") : t("应用到勾选图片", "Apply to selected")}</button>
+                </div>
+                <small>{t("支持 JPEG、PNG 与 APNG。会更新图库副本，不改动原文件。", "Supports JPEG, PNG and APNG. Updates the library copy and leaves source files untouched.")}</small>
+              </details>
             </div>
             <div className="gallery-grid">
               {visibleGalleryItems.map((record) => (
@@ -5667,7 +5843,9 @@ function PicLiteWorkbench({ nativeBridge, initialView = "workspace", standaloneP
                   <div className="gallery-card-body">
                     <strong title={record.name}>{record.name}</strong>
                     <small>{new Date(record.createdAt).toLocaleString(desktopPreferences.language === "en" ? "en-US" : "zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })} · {formatBytes(record.outputBytes)} · {sizeChangeLabel(record.originalBytes, record.outputBytes)}</small>
+                    <label className="gallery-alt-field" onClick={(event) => event.stopPropagation()}><span>{t("Alt 文本", "Alt text")}</span><input key={`${record.id}:${record.altText || ""}`} defaultValue={record.altText || ""} placeholder={record.name.replace(/\.[^.]+$/, "")} onBlur={(event) => void saveGalleryAltText(record, event.currentTarget.value)} /></label>
                     {record.remoteUrl && <button className="gallery-link" type="button" title={record.remoteUrl} onClick={() => void copyRemoteUrl(record.remoteUrl!)}><span>↗</span><b>{record.remoteUrl}</b><em>{t("复制链接", "Copy URL")}</em></button>}
+                    {record.remoteUrl && <button className="gallery-copy-html" type="button" onClick={() => void copyRemoteHtml(record)}>{t("复制 HTML 图片标签", "Copy HTML image tag")}</button>}
                     <label className="gallery-folder-picker">{t("文件夹", "Folder")}<select aria-label={t(`分类 ${record.name}`, `Folder for ${record.name}`)} value={record.folderId || ""} onClick={event=>event.stopPropagation()} onChange={event=>void moveGalleryToFolder([record.id],event.target.value)}><option value="">{t("未分类", "Uncategorized")}</option>{libraryFolders.folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label>
                     <div className="gallery-actions">
                       <button type="button" onClick={() => void copyGalleryResult(record)}>⧉ {t("复制图片", "Copy image")}</button>

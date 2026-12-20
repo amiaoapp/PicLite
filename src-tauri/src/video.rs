@@ -2801,22 +2801,32 @@ where
         stage: "finalising".to_string(),
     });
 
+    let cancelled = || {
+        cancelled_result(
+            job_id.clone(),
+            user_source.clone(),
+            original_bytes,
+            &probe,
+            target_format.clone(),
+            encoder_used.clone(),
+        )
+    };
+    if job.is_cancelled() {
+        return Ok(cancelled());
+    }
+
     let output_bytes = fs::metadata(&temp_output)
         .map_err(|error| format!("Compressed video output missing: {error}"))?
         .len();
 
-    let user_max_fps = if request.max_fps.is_finite() && request.max_fps > 0.0 {
-        request.max_fps
-    } else {
-        0.0
-    };
     let is_ordinary_compression = request.format.trim().eq_ignore_ascii_case("keep")
         && target_format == source_ext
-        && request.max_width == 0
-        && request.max_height == 0
+        && eff_max_w == 0
+        && eff_max_h == 0
         && eff_scale >= 100.0
-        && user_max_fps <= 0.0
-        && audio_mode != "mute"
+        && eff_max_fps <= 0.0
+        && (!probe.has_audio || audio_mode == "keep")
+        && !request.strip_metadata
         && target_size_mb <= 0.0;
 
     if request.prevent_larger && is_ordinary_compression && output_bytes >= original_bytes {
@@ -2827,6 +2837,9 @@ where
         } else {
             None
         };
+        if job.is_cancelled() {
+            return Ok(cancelled());
+        }
         let final_kept_output = if export_mode_norm == "fixed-folder" {
             drop(temp_guard);
             let copy_seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -2837,6 +2850,9 @@ where
             let mut copy_guard = TempPathGuard::file(copy_tmp.clone());
             fs::copy(&canonical_source, &copy_tmp)
                 .map_err(|error| format!("Failed copying original video to output folder: {error}"))?;
+            if job.is_cancelled() {
+                return Ok(cancelled());
+            }
             on_before_place(&final_output);
             move_file_atomic_or_copy(&copy_tmp, &final_output, false)?;
             let _ = copy_guard.disarm();
@@ -2895,6 +2911,9 @@ where
         None
     };
 
+    if job.is_cancelled() {
+        return Ok(cancelled());
+    }
     on_before_place(&final_output);
     move_file_atomic_or_copy(&temp_output, &final_output, overwrite_existing)?;
     let _ = temp_guard.disarm();
@@ -3514,6 +3533,14 @@ mod tests {
             custom_ffmpeg_path: None,
         };
 
+        let final_request = VideoCompressRequest {
+            job_id: "cancel-at-finalisation".into(),
+            mode: "manual".into(),
+            quality: 50,
+            format: "mp4".into(),
+            export_suffix: Some("-cancel-final".into()),
+            ..req.clone()
+        };
         let handle = thread::spawn(move || {
             let mut notified = false;
             compress_video(
@@ -3552,6 +3579,21 @@ mod tests {
             })
             .collect();
         assert!(leftovers.is_empty(), "temp files must be cleaned up on cancel");
+
+        let registry_for_callback = registry.clone();
+        let finalising = compress_video(
+            final_request,
+            move |event| {
+                if event.stage == "finalising" {
+                    assert!(registry_for_callback.cancel(&event.job_id));
+                }
+            },
+            registry,
+        )
+        .expect("late cancellation returns a result");
+        assert!(finalising.cancelled);
+        assert!(finalising.output.is_none());
+        assert!(!dir.join("slow-cancel-final.mp4").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3774,6 +3816,8 @@ mod tests {
                 "aac",
                 "-b:a",
                 "64k",
+                "-metadata",
+                "comment=PicLite regression fixture",
                 "-shortest",
             ])
             .arg(&source)
@@ -3812,29 +3856,30 @@ mod tests {
         // Verify preventLarger + fixed-folder writes the original file into fixed_folder.
         let fixed_dir = dir.join("out");
         let mut pre_registered = Vec::new();
+        let keep_request = VideoCompressRequest {
+            job_id: "test-fixed-kept".into(),
+            source_path: source.to_string_lossy().to_string(),
+            mode: "lossless".into(),
+            format: "keep".into(),
+            quality: 95,
+            target_size_mb: 0.0,
+            max_width: 0,
+            max_height: 0,
+            scale: 100.0,
+            max_fps: 0.0,
+            audio_mode: "keep".into(),
+            strip_metadata: false,
+            hardware_accel: false,
+            prevent_larger: true,
+            export_mode: "fixed-folder".into(),
+            export_suffix: Some("-out".into()),
+            fixed_folder: Some(fixed_dir.to_string_lossy().to_string()),
+            custom_ffmpeg_path: None,
+        };
         let kept_res = compress_video_with_options(
-            VideoCompressRequest {
-                job_id: "test-fixed-kept".into(),
-                source_path: source.to_string_lossy().to_string(),
-                mode: "lossless".into(),
-                format: "keep".into(),
-                quality: 95,
-                target_size_mb: 0.0,
-                max_width: 0,
-                max_height: 0,
-                scale: 100.0,
-                max_fps: 0.0,
-                audio_mode: "keep".into(),
-                strip_metadata: false,
-                hardware_accel: false,
-                prevent_larger: true,
-                export_mode: "fixed-folder".into(),
-                export_suffix: Some("-out".into()),
-                fixed_folder: Some(fixed_dir.to_string_lossy().to_string()),
-                custom_ffmpeg_path: None,
-            },
+            keep_request.clone(),
             |_| {},
-            registry,
+            registry.clone(),
             None,
             None,
             false,
@@ -3845,8 +3890,37 @@ mod tests {
         assert!(kept_res.thumbnail_data_url.is_none(), "generate_thumbnail=false skips thumbnail");
         assert_eq!(pre_registered.len(), 1, "on_before_place must fire before placement");
         let out_path = PathBuf::from(kept_res.output.expect("fixed-folder output path"));
-        assert!(out_path.starts_with(&fixed_dir), "output must live in fixed_folder: {out_path:?}");
+        assert_eq!(
+            fs::canonicalize(out_path.parent().unwrap()).unwrap(),
+            fs::canonicalize(&fixed_dir).unwrap()
+        );
         assert_eq!(fs::read(&out_path).unwrap(), fs::read(&source).unwrap());
+
+        let stripped = compress_video(
+            VideoCompressRequest {
+                job_id: "test-fixed-strip-metadata".into(),
+                export_suffix: Some("-stripped".into()),
+                strip_metadata: true,
+                ..keep_request
+            },
+            |_| {},
+            registry,
+        )
+        .expect("metadata removal must keep the encoded result");
+        assert!(!stripped.kept_original);
+        assert!(stripped.output_bytes >= stripped.original_bytes);
+        let ffprobe = find_ffprobe_with_app_data(None, None).unwrap();
+        let read_comment = |path: &Path| {
+            let output = command_no_window(&ffprobe)
+                .args(["-v", "error", "-show_entries", "format_tags=comment", "-of", "csv=p=0"])
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        assert_eq!(read_comment(&source), "PicLite regression fixture");
+        assert!(read_comment(Path::new(&stripped.output.unwrap())).is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

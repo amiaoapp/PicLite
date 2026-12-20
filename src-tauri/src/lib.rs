@@ -111,6 +111,7 @@ struct DesktopState {
     clipboard_monitor_control: clipboard_monitor::ClipboardMonitorControl,
     clipboard_pause_menu: Mutex<Option<MenuItem<tauri::Wry>>>,
     tray_language: Mutex<String>,
+    tray_icon_dark: Mutex<Option<bool>>,
     /// Timestamp until which clipboard content was written by PicLite itself.
     /// The monitor must record it but must not feed the result back through the
     /// compressor, otherwise a copied result would be compressed repeatedly.
@@ -153,6 +154,7 @@ impl Default for DesktopState {
             clipboard_monitor_control: Default::default(),
             clipboard_pause_menu: Mutex::new(None),
             tray_language: Mutex::new("zh".to_string()),
+            tray_icon_dark: Mutex::new(None),
             clipboard_ignore_until_ms: AtomicU64::new(0),
             shortcut_config_lock: Mutex::new(()),
             floating_corner: Mutex::new("bottom-right".to_string()),
@@ -4897,7 +4899,7 @@ impl ObservedClipboardImage {
     }
 }
 fn observe_clipboard_image() -> Result<Option<ObservedClipboardImage>,String> {
-    if let Some(image)=image_clipboard::read_encoded()? {return Ok(Some(ObservedClipboardImage::Encoded(image)));}
+    if let Some(image)=image_clipboard::read_encoded_for_monitor()? {return Ok(Some(ObservedClipboardImage::Encoded(image)));}
     clipboard_bitmap().map(|image|image.map(ObservedClipboardImage::Bitmap))
 }
 fn clipboard_image() -> Result<Option<ClipboardImage>, String> {
@@ -7322,19 +7324,34 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn apply_tray_icon_theme(app: &AppHandle, dark: bool) {
+    let state = app.state::<DesktopState>();
+    let Ok(mut current) = state.tray_icon_dark.lock() else {
+        return;
+    };
+    if !tray_icon_theme_needs_update(*current, dark) {
+        return;
+    }
     let bytes = if dark {
         include_bytes!("../icons/tray-dark.png").as_slice()
     } else {
         include_bytes!("../icons/tray-light.png").as_slice()
     };
-    if let (Some(tray), Ok(icon)) = (
-        app.tray_by_id("piclite-tray"),
-        TauriImage::from_bytes(bytes),
-    ) {
-        let _ = tray.set_icon(Some(icon));
-        #[cfg(target_os = "macos")]
-        let _ = tray.set_icon_as_template(false);
+    let Some(tray) = app.tray_by_id("piclite-tray") else {
+        return;
+    };
+    let Ok(icon) = TauriImage::from_bytes(bytes) else {
+        return;
+    };
+    if tray.set_icon(Some(icon)).is_err() {
+        return;
     }
+    #[cfg(target_os = "macos")]
+    let _ = tray.set_icon_as_template(false);
+    *current = Some(dark);
+}
+
+fn tray_icon_theme_needs_update(current: Option<bool>, requested: bool) -> bool {
+    current != Some(requested)
 }
 
 #[tauri::command]
@@ -10255,5 +10272,13 @@ mod tests {
         }))
         .expect("deserialize NativeDesktopPreferences without language");
         assert_eq!(legacy.language, None);
+    }
+
+    #[test]
+    fn tray_icon_theme_does_not_republish_an_unchanged_icon() {
+        assert!(tray_icon_theme_needs_update(None, false));
+        assert!(tray_icon_theme_needs_update(Some(false), true));
+        assert!(!tray_icon_theme_needs_update(Some(false), false));
+        assert!(!tray_icon_theme_needs_update(Some(true), true));
     }
 }
