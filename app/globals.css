@@ -859,6 +859,17 @@ html[data-theme="dark"] .preference-badge { border-color: #34443b; color: #c9dbc
 .gallery-bulk-toolbar button.danger { margin-left: auto; color: #a64f4f; border-color: #e3caca; }
 .gallery-bulk-toolbar > span { color: var(--muted); font-size: 8px; font-weight: 800; }
 .gallery-bulk-toolbar > small { flex-basis: 100%; color: var(--muted); font-size: 7px; }
+.gallery-metadata-field,.gallery-alt-field { display:flex; align-items:center; gap:7px; min-width:190px; color:var(--muted); font-size:8px; font-weight:750; }
+.gallery-metadata-field input,.gallery-alt-field input,.gallery-metadata-fields input { min-width:0; width:100%; height:31px; padding:0 9px; border:1px solid var(--line); border-radius:8px; color:var(--ink); background:var(--panel); font:inherit; }
+.gallery-metadata-editor { flex-basis:100%; padding-top:3px; }
+.gallery-metadata-editor summary { width:max-content; color:var(--muted); font-size:9px; cursor:pointer; }
+.gallery-metadata-editor > small { display:block; margin-top:5px; color:var(--muted); font-size:8px; }
+.gallery-metadata-fields { display:flex; flex-wrap:wrap; align-items:end; gap:7px; margin-top:9px; }
+.gallery-metadata-fields label { display:grid; gap:4px; min-width:150px; flex:1; color:var(--muted); font-size:8px; }
+.gallery-metadata-fields button,.gallery-copy-html { height:30px; padding:0 9px; border:1px solid #d8e1da; border-radius:8px; color:#4f685b; background:#f8faf8; font-size:8px; font-weight:800; cursor:pointer; }
+.gallery-alt-field { align-items:flex-start; flex-direction:column; gap:4px; margin-top:9px; }
+.gallery-alt-field input { height:29px; }
+.gallery-copy-html { margin-top:5px; }
 .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(265px,1fr)); gap: 18px; }
 .gallery-card { position: relative; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 18px; background: rgba(255,255,255,.86); box-shadow: 0 16px 42px rgba(30,50,42,.07); outline: 0; transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease; }
 .gallery-card:hover, .gallery-card:focus-visible, .gallery-card.selected { transform: translateY(-3px); border-color: #8daa94; box-shadow: 0 22px 54px rgba(30,50,42,.11); }
