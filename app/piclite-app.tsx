@@ -51,6 +51,7 @@ import { loadSettings as loadDesktopSettings, saveSettings as saveDesktopSetting
 import { FormatConverterPlugin, ResizePlugin, type NativeOutputFormat } from "./builtin-image-tools";
 import { BannerMaker } from "./banner-maker";
 import { BrowserImageTool, type BrowserToolOptions } from "./browser-image-tool";
+import { sampleSvgAnimation } from "./svg-animation";
 
 type CompressionMode = "lossless" | "balanced" | "small" | "manual";
 import { IMAGE_INPUT_ACCEPT, SUPPORTED_IMAGE_PATH, imageExtension, imageMime, isSvg, preservesSvg, type ImageOutputFormat } from "./image-formats";
@@ -1495,66 +1496,21 @@ async function animatedGifCompress(item: ImageItem, settings: CompressionSetting
   }
 }
 
-async function animatedSvgCompress(item: ImageItem, settings: CompressionSettings) {
-  const source = await item.file.text();
-  const durations = [...source.matchAll(/(?:animation(?:-duration)?\s*:\s*|animation-duration\s*:\s*)([^;}]+)/gi)];
-  let duration = 0;
-  for (const match of durations) {
-    for (const token of (match[1] || "").matchAll(/(\d+(?:\.\d+)?)(ms|s)\b/g)) {
-      duration = Math.max(duration, Number(token[1]) * (token[2] === "s" ? 1000 : 1));
-    }
-  }
-  if (!duration) throw new Error("无法读取 SVG 动画时长");
-  const infinite = /infinite/i.test(source);
-  if (infinite) duration *= 2;
-  duration = Math.min(30000, duration + 50);
-  const interval = Math.max(50, Math.ceil(duration / 120 / 10) * 10);
-  const count = Math.ceil(duration / interval);
+async function animatedSvgCompress(item: ImageItem, settings: CompressionSettings, type: "image/gif" | "image/webp"): Promise<CompressionResult | null> {
   const { width, height } = getTargetDimensions(item, settings);
-  if (width * height * count > 64 * 1024 * 1024) throw new Error("SVG 动画尺寸过大，请缩小输出尺寸");
-  const url = URL.createObjectURL(new Blob([item.file], { type: "image/svg+xml" }));
-  const image = new Image();
-  try {
-    image.src = url;
-    await image.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("无法创建 SVG 动画画布");
-    const frames: { data: Uint8Array; delay: number }[] = [];
-    const started = performance.now();
-    let previous = -1;
-    for (let index = 0; index < count; index += 1) {
-      const next = started + index * interval;
-      await new Promise(resolve => setTimeout(resolve, Math.max(0, next - performance.now())));
-      context.clearRect(0, 0, width, height);
-      context.drawImage(image, 0, 0, width, height);
-      const pixels = context.getImageData(0, 0, width, height);
-      let fingerprint = 2166136261;
-      for (let offset = 0; offset < pixels.data.length; offset += 4) {
-        const rgba = pixels.data[offset] | (pixels.data[offset + 1] << 8) | (pixels.data[offset + 2] << 16) | (pixels.data[offset + 3] << 24);
-        fingerprint = Math.imul(fingerprint ^ rgba, 16777619);
-      }
-      if (fingerprint === previous) {
-        frames[frames.length - 1].delay += interval;
-        continue;
-      }
-      previous = fingerprint;
-      const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("SVG 动画帧编码失败")), "image/png"));
-      frames.push({ data: new Uint8Array(await png.arrayBuffer()), delay: interval });
-    }
-    if (frames.length < 2) throw new Error("此浏览器无法读取 SVG 动画帧，请使用 PicLite 桌面客户端");
-    const type = settings.format === "image/gif" ? "image/gif" : "image/webp";
-    const result = await runExtendedImage({
-      operation: "animation", frames, type, width, height,
-      quality: settings.quality, lossless: settings.mode === "lossless",
-      loop: infinite, targetBytes: Math.max(0, settings.targetSizeKb * 1000),
-    });
-    return { blob: new Blob([new Uint8Array(result.data)], { type: result.type }), width, height, strategy: "SVG animation to " + type.split("/")[1].toUpperCase() };
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const sampled = await sampleSvgAnimation(item.file, { width: item.width, height: item.height }, { width, height });
+  if (!sampled) return null;
+  const result = await runExtendedImage({
+    operation: "animation", frames: sampled.frames, type, width, height,
+    quality: settings.mode === "lossless" ? 100 : settings.quality,
+    lossless: settings.mode === "lossless", loop: sampled.loop,
+    targetBytes: Math.max(0, settings.targetSizeKb * 1000),
+  });
+  return {
+    blob: new Blob([new Uint8Array(result.data)], { type: result.type }),
+    width: result.width, height: result.height,
+    strategy: type === "image/gif" ? "GIF · 保留 SVG 动画" : "WebP · 保留 SVG 动画",
+  };
 }
 
 async function canvasCompress(item: ImageItem, settings: CompressionSettings, nativeBridge?: NativeBridge) {
@@ -1744,10 +1700,6 @@ async function compressImageBase(item: ImageItem, settings: CompressionSettings,
   }
   const extendedOutput = !["keep", "image/jpeg", "image/png", "image/webp"].includes(settings.format);
   if (!nativeBridge && (extendedOutput || isSvg(item.file) || needsExtendedDecoder(item.file))) {
-    if (isSvg(item.file) && ["image/gif", "image/webp"].includes(settings.format)) {
-      if (hasWatermark(settings.watermark)) throw new Error("SVG 动画暂不支持水印");
-      return animatedSvgCompress(item, settings);
-    }
     if (item.type === "image/gif" || animatedWebP) throw new Error("此动画转换请使用桌面客户端，避免丢失动画帧");
     if (hasWatermark(settings.watermark)) throw new Error("新增格式请先转换为 PNG 或 WebP 后再添加水印");
     const { width, height } = getTargetDimensions(item, settings);
@@ -2020,6 +1972,12 @@ async function compressImage(item: ImageItem, settings: CompressionSettings, nat
     return { blob: keptOriginal ? new Blob([item.file], { type: "image/svg+xml" }) : optimized, width, height, keptOriginal, strategy: "SVG · 保留矢量 · 保守优化" };
   }
   if (settings.format === "image/svg+xml") throw new Error("SVG 输出仅支持已有 SVG 矢量图；位图请选 PNG、WebP 等格式");
+
+  if (!nativeBridge && isSvg(item.file) && (settings.format === "image/gif" || settings.format === "image/webp")) {
+    if (hasWatermark(settings.watermark)) throw new Error("SVG 转换暂不支持水印");
+    const animation = await animatedSvgCompress(item, settings, settings.format);
+    if (animation) return animation;
+  }
 
   const targetSizeKb = Math.max(0, Math.round(settings.targetSizeKb || 0));
   if (!targetSizeKb) return compressImageBase(item, settings, nativeBridge);
