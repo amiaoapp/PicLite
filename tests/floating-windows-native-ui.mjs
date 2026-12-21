@@ -221,7 +221,7 @@ try {
     await wait(`document.querySelector('.result-metrics').textContent===${JSON.stringify(beforeCover)}`);
     assert.deepEqual(await ev('JSON.parse(localStorage.getItem("piclite.desktop.clop-settings.v1")).preset'),preset);
     report.cover={dimensions:cover.dimensions,format:cover.args[1].format,quality:cover.args[1].quality,bytes:coverBytes.length,undo:true};
-    await ev(`picLite.selectImages=async()=>[{path:${JSON.stringify(sources[0])}}]`);
+    await ev(`picLite.selectMediaPaths=async()=>[${JSON.stringify(sources[0])}]`);
     await click('.floating-footer button[title^="Choose local images"]');
     await wait(`document.querySelectorAll('.floating-result-slot').length===4 && !document.querySelector('.result-state')`);
     report.status='passed';
