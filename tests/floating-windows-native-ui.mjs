@@ -112,7 +112,7 @@ try {
       await ev(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit',{event:'watcher:event',payload:${JSON.stringify(event)}})`);
       await wait(`document.querySelector('.floating-result-next')?.textContent === '1/${n + 1}' || (${n}===0 && !!document.querySelector('.result-metrics'))`);
     }
-    await wait(`!!document.querySelector('.floating-footer button[title="Choose local images"]:enabled')`);
+    await wait(`!!document.querySelector('.floating-footer button[title^="Choose local images"]:enabled')`);
     const active = '.integrated-result-card.active';
     await click(`${active} .result-actions [data-action="copy-file"]`);
     await wait(`document.querySelector('.automatic-badge')?.textContent === 'Compressed file copied'`);
@@ -221,8 +221,8 @@ try {
     await wait(`document.querySelector('.result-metrics').textContent===${JSON.stringify(beforeCover)}`);
     assert.deepEqual(await ev('JSON.parse(localStorage.getItem("piclite.desktop.clop-settings.v1")).preset'),preset);
     report.cover={dimensions:cover.dimensions,format:cover.args[1].format,quality:cover.args[1].quality,bytes:coverBytes.length,undo:true};
-    await ev(`picLite.selectImages=async()=>[{path:${JSON.stringify(sources[0])}}]`);
-    await click('.floating-footer button[title="Choose local images"]');
+    await ev(`picLite.selectMediaPaths=async()=>[${JSON.stringify(sources[0])}]`);
+    await click('.floating-footer button[title^="Choose local images"]');
     await wait(`document.querySelectorAll('.floating-result-slot').length===4 && !document.querySelector('.result-state')`);
     report.status='passed';
     await writeFile(join(artifacts,'report.json'),JSON.stringify(report,null,2));
