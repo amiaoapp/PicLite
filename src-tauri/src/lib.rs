@@ -3022,6 +3022,22 @@ fn open_preferences_from_menu(app: &AppHandle, action: Option<&'static str>) {
 /// The floating result window is also created lazily. Keeping its transparent
 /// WKWebView alive from launch costs roughly another renderer process on macOS
 /// even when the user never opens the floating window.
+fn show_dropzone_no_activate(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("dropzone") else {
+        return;
+    };
+    set_window_webviews_visible(&window.as_ref().window(), true);
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+        unsafe {
+            ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
+        }
+        return;
+    }
+    let _ = window.show();
+}
+
 fn ensure_dropzone_window(app: &AppHandle) -> Result<bool, String> {
     if app.get_webview_window("dropzone").is_some() {
         return Ok(false);
@@ -3041,6 +3057,7 @@ fn ensure_dropzone_window(app: &AppHandle) -> Result<bool, String> {
     .content_protected(true)
     .shadow(false)
     .transparent(true)
+    .focused(false)
     .visible(false)
     .build()
     .map_err(|error| error.to_string())?;
@@ -3050,7 +3067,7 @@ fn ensure_dropzone_window(app: &AppHandle) -> Result<bool, String> {
 fn show_dropzone_ready(app: &AppHandle, state: &DesktopState) -> Result<bool, String> {
     let created = ensure_dropzone_window(app)?;
     ensure_dropzone_positioned(app, state);
-    show_window(app, "dropzone");
+    show_dropzone_no_activate(app);
     Ok(created)
 }
 
@@ -3776,7 +3793,7 @@ async fn configure_global_shortcuts(
                             } else {
                                 let state = app.state::<DesktopState>();
                                 ensure_dropzone_positioned(app, &state);
-                                show_window(app, "dropzone");
+                                show_dropzone_no_activate(app);
                             }
                         } else {
                             open_dropzone_from_callback(app, None);
