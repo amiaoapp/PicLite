@@ -22,7 +22,7 @@ crc32fast = "1"
 fast_image_resize = { version = "6.0", features = ["rayon"] }
 flate2 = "1"
 gif = "0.14.2"
-heic-rs = "=0.1.4"
+heic-rs = "=0.2.0"
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["avif", "bmp", "gif", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 notify = "8.2"
